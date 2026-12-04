@@ -1,2 +1,49 @@
-# bot-Pain-akatsuki-
-bot perzonalizado para mi grupo de whatsapp "reclutamiento para akatsuki"
+# Pain | Akatsuki
+
+Bot de WhatsApp para grupos, con Baileys y comandos con prefijo `.`. Por defecto no responde ni procesa eventos en grupos hasta que el Dueño active cada uno con `.pain`. Solo admite cinco grupos activos a la vez. Los puestos y los contadores de disciplina son globales; la activación y la bienvenida son independientes por grupo.
+
+## Requisitos e instalación
+
+- Node.js 20 o superior (se recomienda Node.js 22).
+- Una cuenta de WhatsApp para el bot y otra para el Dueño, con sus números internacionales sin `+` ni espacios.
+- Para reuniones y expulsiones, el bot debe ser administrador del grupo.
+
+```sh
+npm ci
+BOT_NUMBER=584244494407 OWNER_NUMBER=584247771355 npm start
+```
+
+Los números indicados son también los valores por defecto configurables al principio de `index.js`. En el primer inicio aparece en consola el código de emparejamiento de 8 caracteres. En el WhatsApp del número del bot, abre **Dispositivos vinculados**, elige vincular con número de teléfono e introduce el código. No compartas el código ni el directorio de credenciales. El reinicio solicitado por WhatsApp tras la vinculación se gestiona automáticamente. Si la sesión se cierra desde WhatsApp, detén el bot, elimina únicamente `data/auth` y reinícialo para volver a vincular.
+
+## Hosting y datos
+
+Este bot es un proceso de trabajo, no un servidor HTTP. Configúralo como worker o servicio Docker que permanezca activo. Algunas plataformas suspenden servicios gratuitos, requieren un puerto HTTP o no ofrecen discos persistentes para workers: comprueba sus condiciones antes de elegirlas. No hay garantía de funcionamiento 24/7 en planes que duermen o detienen procesos.
+
+`DATA_DIR` permite cambiar el directorio de datos; por defecto es `./data`. Contiene `grupos.json`, `miembros.json`, `disciplina.json` y `auth/`, que se crean automáticamente. **Los archivos locales de un contenedor son efímeros**: para conservar datos y sesión entre despliegues o reemplazos, monta un volumen persistente escribible en `DATA_DIR`. Un servicio sin disco persistente perderá esos archivos. Usa una sola instancia: los archivos no están diseñados para acceso concurrente entre réplicas. Haz copias de seguridad privadas del volumen.
+
+Ejemplo con Docker:
+
+```sh
+docker build -t pain-akatsuki .
+docker run -d --name pain --restart unless-stopped \
+  -e BOT_NUMBER=584244494407 -e OWNER_NUMBER=584247771355 \
+  -v pain-data:/app/data pain-akatsuki
+docker logs -f pain
+```
+
+Si configuras `AUTH_DIR` por separado, también debe estar en almacenamiento persistente. El usuario `node` del contenedor debe poder escribir en el volumen.
+
+## Multimedia
+
+Sube opcionalmente `media/pain_menu.jpg` y `media/pain_akatsuki.mp3` antes de construir la imagen Docker. Sin imagen, el menú se envía como texto; sin audio, la presentación continúa sin él. El audio se envía tal como se pidió, con `ptt: true` y `mimetype: audio/mp4`; algunos clientes de WhatsApp podrían no reproducir un MP3 etiquetado como MP4. Para mayor compatibilidad, el archivo debe contener audio realmente compatible con ese MIME, aunque conserve el nombre indicado.
+
+## Comandos
+
+- `.pain`: el Dueño activa o desactiva el grupo actual.
+- `.menu`, `.equipo`, `.presentacion`, `.presentar`, `.akatsuki`: disponibles para todos en grupos activos.
+- `.asignar Itachi @usuario`, `.quitar Itachi`: solo el Dueño; se admite mencionar o citar al asignar. Puestos: Itachi, Konan, Kisame, Deidara, Sasori, Hidan, Kakuzu, Tobi, Zetsu y Orochimaru. Cada persona ocupa como máximo un puesto.
+- `.bienvenida`, `.empezar reunion`, `.terminar reunion`, `.convocacion`, `.expulsar @usuario`, `.kick @usuario`, `.expulsar de akatsuki @usuario`, `.sancion @usuario`, `.merito @usuario`, `.quitar sancion @usuario`: Dueño o miembro asignado. Para acciones sobre usuarios se acepta mención o respuesta citada.
+
+Los méritos y sanciones se compensan mutuamente. Al alcanzar cinco sanciones se intenta expulsar al usuario y se reinicia el contador solo si WhatsApp confirma la expulsión. Si falla, el contador permanece en cinco para permitir un nuevo intento; el Dueño nunca es expulsado. La resolución de identidades LID depende de los datos disponibles en Baileys: si WhatsApp no proporciona el vínculo entre LID y número, puede ser necesario volver a mencionar al usuario o esperar a que se resuelva.
+
+Ejecuta `npm test` para las pruebas locales. Estas usan un cliente simulado y no sustituyen la verificación con una cuenta y grupo reales. El uso de bibliotecas no oficiales puede estar sujeto a las políticas de WhatsApp.
