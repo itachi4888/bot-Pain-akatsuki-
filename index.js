@@ -2,6 +2,7 @@ import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion, jidNormalize
 import pino from 'pino';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import http from 'node:http';
 
 // Números internacionales sin + ni espacios. Las variables de entorno prevalecen.
 const BOT_NUMBER = process.env.BOT_NUMBER || '584244494407';
@@ -286,5 +287,16 @@ async function connect() {
   });
   sock.ev.on('group-participants.update', update => enqueue(() => handleParticipants(sock, update)));
 }
-export { handleMessage, handleParticipants, WARNING };
-if (process.env.NODE_ENV !== 'test') connect().catch(err => { console.error('No se pudo iniciar:', err.message); process.exit(1); });
+function startHttpServer(port = Number(process.env.PORT || 10000)) {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Pain está activo');
+  });
+  server.listen(port, '0.0.0.0');
+  return server;
+}
+export { handleMessage, handleParticipants, startHttpServer, WARNING };
+if (process.env.NODE_ENV !== 'test') {
+  startHttpServer();
+  connect().catch(err => { console.error('No se pudo iniciar:', err.message); process.exit(1); });
+}

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 process.env.NODE_ENV = 'test';
 process.env.DATA_DIR = mkdtempSync(path.join(tmpdir(), 'pain-test-'));
-const { handleMessage, handleParticipants, WARNING } = await import('../index.js');
+const { handleMessage, handleParticipants, startHttpServer, WARNING } = await import('../index.js');
 after(() => rmSync(process.env.DATA_DIR, { recursive: true, force: true }));
 const owner = '584247771355@s.whatsapp.net';
 const target = '584241111111@s.whatsapp.net';
@@ -114,4 +114,18 @@ test('los tres alias presentan los puestos en el orden solicitado y Obito solo s
   assert.deepEqual(message.text.split('\n').filter(line => line.startsWith('| ')).map(line => line.split(':')[0].slice(2)), [...names, 'Obito']);
   assert.deepEqual(message.mentions, [target, obito]);
   await run('1@g.us', '.quitar Obito');
+});
+
+
+test('el servidor HTTP responde con el estado del proceso', async () => {
+  const server = startHttpServer(0);
+  await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+  try {
+    assert.equal(server.address().address, '0.0.0.0');
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/`);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), 'Pain está activo');
+  } finally {
+    await new Promise((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+  }
 });

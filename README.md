@@ -17,7 +17,7 @@ Los números indicados son también los valores por defecto configurables al pri
 
 ## Hosting y datos
 
-Este bot es un proceso de trabajo, no un servidor HTTP. Configúralo como worker o servicio Docker que permanezca activo. Algunas plataformas suspenden servicios gratuitos, requieren un puerto HTTP o no ofrecen discos persistentes para workers: comprueba sus condiciones antes de elegirlas. No hay garantía de funcionamiento 24/7 en planes que duermen o detienen procesos.
+El bot abre un servidor HTTP ligero en `0.0.0.0` y el puerto indicado por `PORT` (por defecto, 10000), compatible con la detección de puerto de Render. Responde `Pain está activo` con código 200; esta respuesta confirma que el proceso HTTP está activo, no que WhatsApp esté conectado. Algunas plataformas suspenden servicios gratuitos o no ofrecen discos persistentes: comprueba sus condiciones antes de elegirlas. No hay garantía de funcionamiento 24/7 en planes que duermen o detienen procesos.
 
 `DATA_DIR` permite cambiar el directorio de datos; por defecto es `./data`. Contiene `grupos.json`, `miembros.json`, `disciplina.json` y `auth/`, que se crean automáticamente. **Los archivos locales de un contenedor son efímeros**: para conservar datos y sesión entre despliegues o reemplazos, monta un volumen persistente escribible en `DATA_DIR`. Un servicio sin disco persistente perderá esos archivos. Usa una sola instancia: los archivos no están diseñados para acceso concurrente entre réplicas. Haz copias de seguridad privadas del volumen.
 
