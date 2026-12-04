@@ -12,7 +12,9 @@ const AUTH_DIR = path.resolve(process.env.AUTH_DIR || path.join(DATA_DIR, 'auth'
 const MENU_IMAGE = './media/pain_menu.jpg';
 const SPEECH_AUDIO = './media/pain_akatsuki.mp3';
 const SPEECH_AUDIO_URL = 'https://www.myinstants.com/media/sounds/tmpfrnrbdpw.mp3';
-const ROLES = ['Itachi', 'Konan', 'Kisame', 'Deidara', 'Sasori', 'Hidan', 'Kakuzu', 'Obito', 'Zetsu', 'Orochimaru'];
+const MAIN_ROLES = ['Itachi', 'Konan', 'Kisame', 'Deidara', 'Sasori', 'Hidan', 'Kakuzu', 'Obito', 'Zetsu', 'Orochimaru'];
+const EXTRA_ROLES = ['Madara', 'Sasuke', 'Nagato'];
+const ROLES = [...MAIN_ROLES, ...EXTRA_ROLES];
 const PRESENTATION_ROLES = ['Konan', 'Itachi', 'Kisame', 'Sasori', 'Deidara', 'Kakuzu', 'Hidan', 'Orochimaru', 'Zetsu'];
 const WARNING = 'Solo puedes tener 5 sanciones acumuladas, si llegas al límite serás expulsado por desleal a nuestros principios.';
 const logger = pino({ level: 'silent' });
@@ -87,14 +89,70 @@ async function targetOf(sock, context) {
   return canonical(sock, context.mentionedJid?.[0] || context.participant || '');
 }
 function roleFor(value) { return ROLES.find(role => role.toLowerCase() === value.toLowerCase()); }
-function roster(roles = ROLES) {
+function roster(roles = MAIN_ROLES) {
   return roles.map(role => `| ${role}: ${members[role] ? tag(members[role]) : 'Vacante'}`).join('\n');
 }
 function rosterMentions(roles = ROLES) { return [...new Set(roles.map(role => members[role]).filter(Boolean))]; }
-const menu = `╔══『 AKATSUKI 』══\n| *El dolor conduce a la paz.*\n|\n| .pain — activar o desactivar el grupo\n| .menu — mostrar este menú\n| .bienvenida — activar o desactivar entradas y salidas\n| .asignar [personaje] @usuario — asignar puesto\n| .quitar [personaje] — liberar puesto\n| .equipo — consultar los puestos\n| .presentacion / .presentar / .akatsuki — presentar Akatsuki\n| .empezar reunion / .terminar reunion — controlar la reunión\n| .convocacion — convocar al grupo\n| .expulsar / .kick / .expulsar de akatsuki @usuario — expulsar\n| .sancion @usuario — imponer sanción\n| .merito @usuario — conceder mérito\n| .quitar sancion @usuario — retirar sanción\n╚══════════════`;
+function extraRoster() {
+  const fullNames = { Madara: 'Madara Uchiha', Sasuke: 'Sasuke Uchiha', Nagato: 'Nagato Uzumaki' };
+  return 'Otros:\n' + EXTRA_ROLES.map(role => `◈ *${fullNames[role]}:* ${members[role] ? tag(members[role]) : 'Vacante'}`).join('\n');
+}
+const menu = `╔══『 AKATSUKI 』══
+| *El dolor conduce a la paz.*
+| *Públicos*
+| .menu — consultar el menú
+| .equipo — consultar los puestos
+| .presentacion / .presentar / .akatsuki — presentación
+| .info [personaje] — consultar una ficha
+| .llegue / .me retiro — anunciar presencia o retirada
+| .rw [texto] — recibir mi respuesta
+| *Administración y disciplina*
+| .asignar [personaje] @usuario / .quitar [personaje]
+| .bienvenida — controlar entradas y salidas
+| .empezar reunion / .terminar reunion
+| .convocacion — convocar al grupo
+| .expulsar / .kick / .expulsar de akatsuki @usuario
+| .sancion / .merito / .quitar sancion @usuario
+| *Solo el Dueño*
+| .pain — activar o desactivar el grupo
+╚══════════════`;
+// Fichas breves; las relaciones y cargos pueden variar según la etapa de la historia.
+const INFO = {
+  pain: ['Pain (Nagato Uzumaki)', 'Amegakure', '零 — cero', 'Konan', 'Rinnegan y los Seis Caminos del Dolor', 'El dolor es el camino hacia la paz.'],
+  konan: ['Konan', 'Amegakure', '白 — blanco', 'Pain', 'técnicas de papel y explosivos', 'Su voluntad no se quebró ante la guerra.'],
+  itachi: ['Itachi Uchiha', 'Konohagakure, renegado', '朱 — bermellón', 'Kisame', 'Sharingan, genjutsu y Amaterasu', 'Soportó en silencio el peso de sus decisiones.'],
+  kisame: ['Kisame Hoshigaki', 'Kirigakure, renegado', '南 — sur', 'Itachi', 'Samehada y técnicas de agua', 'Su lealtad sobrevivió a la mentira.'],
+  sasori: ['Sasori de la Arena Roja', 'Sunagakure, renegado', '玉 — joya', 'Deidara; antes Orochimaru', 'marionetas y venenos', 'Quiso hacer eterna una existencia efímera.'],
+  deidara: ['Deidara', 'Iwagakure, renegado', '青 — azul', 'Sasori; después Tobi', 'arcilla explosiva', 'Su arte ardió con su propia vida.'],
+  kakuzu: ['Kakuzu', 'Takigakure, renegado', '北 — norte', 'Hidan', 'hilos y corazones elementales', 'Ni su codicia pudo comprar la eternidad.'],
+  hidan: ['Hidan', 'Yugakure, renegado', '三 — tres', 'Kakuzu', 'inmortalidad y ritual de Jashin', 'Su devoción era tan feroz como ciega.'],
+  orochimaru: ['Orochimaru', 'Konohagakure, renegado', '空 — vacío', 'Sasori durante su etapa en Akatsuki', 'técnicas prohibidas y serpientes', 'Su ambición terminó por aislarlo.'],
+  zetsu: ['Zetsu', 'origen artificial; asociado a Kusagakure', '亥 — jabalí', 'sin compañero fijo', 'espionaje, infiltración y manipulación', 'Sus secretos penetran donde otros no llegan.'],
+  tobi: ['Obito Uchiha, bajo el alias Tobi', 'Konohagakure, renegado', '玉 — joya, heredado de Sasori', 'Deidara como Tobi', 'Sharingan y Kamui', 'La máscara ocultaba una voluntad peligrosa.'],
+  obito: ['Obito Uchiha', 'Konohagakure, renegado', '玉 — joya, durante su etapa como Tobi', 'Deidara como Tobi', 'Sharingan y Kamui', 'Convirtió su pérdida en un proyecto de guerra.'],
+  madara: ['Madara Uchiha', 'Konohagakure, renegado', 'ninguno confirmado', 'Obito como aliado', 'Sharingan, Rinnegan y combate a gran escala', 'Su sombra sobrevivió a su era.'],
+  nagato: ['Nagato Uzumaki', 'Amegakure', '零 — cero, portado como Pain', 'Konan', 'Rinnegan y control de los Seis Caminos', 'La guerra forjó su resolución.'],
+  sasuke: ['Sasuke Uchiha', 'Konohagakure, renegado', 'ninguno confirmado', 'Taka; colaboró con Tobi', 'Sharingan, Rinnegan y técnicas de rayo', 'Su odio fue un arma de doble filo.']
+};
+function characterInfo(name) {
+  const entry = INFO[name.toLowerCase()];
+  if (!entry) return `Indica un nombre válido. Disponibles: ${Object.keys(INFO).join(', ')}.`;
+  const [full, village, ring, partner, abilities, judgment] = entry;
+  return `『 ${full.toUpperCase()} 』\n◈ Origen: ${village}.\n◈ Anillo: ${ring}.\n◈ Compañero: ${partner}.\n◈ Especialidad: ${abilities}.\n— ${judgment}`;
+}
 async function send(sock, group, text, mentions = []) { await sock.sendMessage(group, { text, mentions }); }
 async function groupInfo(sock, group) { return sock.groupMetadata(group); }
 async function participantIdentity(sock, p) { return canonical(sock, p.phoneNumber || p.id); }
+async function senderIsGroupAdmin(sock, group, sender, alternate) {
+  const metadata = await groupInfo(sock, group);
+  for (const p of metadata.participants) {
+    if (p.admin !== 'admin' && p.admin !== 'superadmin') continue;
+    for (const id of [p.id, p.lid, p.phoneNumber]) {
+      if (await same(sock, id, sender) || await same(sock, id, alternate)) return true;
+    }
+  }
+  return false;
+}
 async function botIsAdmin(sock, metadata) {
   for (const p of metadata.participants) {
     if ((await same(sock, p.id, sock.user?.id) || await same(sock, p.id, sock.user?.lid) || await same(sock, p.phoneNumber, sock.user?.id)) && (p.admin === 'admin' || p.admin === 'superadmin')) return true;
@@ -134,6 +192,13 @@ async function handleMessage(sock, msg) {
   if (!group?.endsWith('@g.us') || !msg.message) return;
   const { text, context } = extract(msg.message);
   if (!text.startsWith('.')) return;
+  const initial = text.match(/^\.([\p{L}]+)/u);
+  if (!initial) return;
+  const registered = new Set(['pain', 'menu', 'equipo', 'presentacion', 'presentar', 'akatsuki', 'info', 'llegue', 'me', 'rw', 'bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito']);
+  if (!registered.has(initial[1].toLowerCase())) {
+    if (groups[group]?.active) await send(sock, group, 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.');
+    return;
+  }
   const match = text.trim().match(/^\.([\p{L}]+)(?:\s+([\s\S]*))?$/u);
   if (!match) return;
   const command = match[1].toLowerCase();
@@ -150,28 +215,39 @@ async function handleMessage(sock, msg) {
     return send(sock, group, current.active ? 'Este dominio conocerá el dolor.' : 'Mi voluntad abandona este dominio.');
   }
   if (!groups[group]?.active) return;
+  if ((command === 'me' && !/^retiro$/i.test(args)) || (['empezar', 'terminar'].includes(command) && !/^reunion$/i.test(args))) return send(sock, group, 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.');
   if (command === 'menu' && !args) {
     if (existsSync(MENU_IMAGE)) return sock.sendMessage(group, { image: { url: MENU_IMAGE }, caption: menu });
     return send(sock, group, menu);
   }
-  if (command === 'equipo' && !args) return send(sock, group, `『 AKATSUKI 』\n${roster()}`, rosterMentions());
+  if (command === 'equipo' && !args) return send(sock, group, `『 AKATSUKI 』\n${roster()}\n\n${extraRoster()}`, rosterMentions());
   if (['presentacion', 'presentar', 'akatsuki'].includes(command) && !args) {
     const roles = members.Obito ? [...PRESENTATION_ROLES, 'Obito'] : PRESENTATION_ROLES;
-    await send(sock, group, `*Akatsuki se ha reunido...*\n\n${roster(roles)}`, rosterMentions(roles));
+    await send(sock, group, `*Akatsuki se ha reunido...*\n\n${roster(roles)}\n\n${extraRoster()}`, rosterMentions([...roles, ...EXTRA_ROLES]));
     try {
       const audio = existsSync(SPEECH_AUDIO) ? SPEECH_AUDIO : SPEECH_AUDIO_URL;
       await sock.sendMessage(group, { audio: { url: audio }, mimetype: 'audio/mp4', ptt: true });
     } catch { /* Si el audio no está disponible, la presentación ya fue enviada. */ }
     return;
   }
-  const authorized = await isAuthorized(sock, sender);
+  if (command === 'info') return send(sock, group, characterInfo(args));
+  const mention = norm(msg.key.participant || sender);
+  if (command === 'llegue' && !args) return send(sock, group, `『 PRESENCIA 』 — ${tag(mention)} ha hecho acto de presencia ante los ojos de Akatsuki. Que tu voluntad permanezca firme.`, [mention]);
+  if (command === 'me' && /^retiro$/i.test(args)) return send(sock, group, `『 RETIRADA 』 — ${tag(mention)} se retira de este lugar. Recuerda el dolor que nos une hasta tu regreso.`, [mention]);
+  if (command === 'rw') return send(sock, group, `¿Crees que en nuestra organización estoy para lanzarte chicas kawaii aleatorias? Te equivocas, ${tag(mention)}. Yo soy el líder de Akatsuki; mantente a la altura de nuestros ideales y filosofía.`, [mention]);
+  const adminCommands = ['bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito'];
+  if (!adminCommands.includes(command)) return;
+  let authorized = await isAuthorized(sock, sender) || await isAuthorized(sock, msg.key.participant);
+  if (!authorized) {
+    try { authorized = await senderIsGroupAdmin(sock, group, sender, msg.key.participant); }
+    catch { return send(sock, group, 'No puedo verificar tu autoridad en este dominio.'); }
+  }
+  if (!authorized) return send(sock, group, 'No tienes autoridad para imponer tu voluntad en Akatsuki.');
   if (command === 'bienvenida' && !args) {
-    if (!authorized) return;
     groups[group].welcome = !groups[group].welcome; save('grupos', groups);
     return send(sock, group, groups[group].welcome ? 'Vigilaré las entradas y las deserciones.' : 'Las entradas y deserciones quedarán en silencio.');
   }
   if (command === 'asignar') {
-    if (!owner) return;
     const role = roleFor(args.split(/\s+/)[0] || '');
     const target = await targetOf(sock, context);
     if (!role || !target) return send(sock, group, 'Indica un puesto válido y menciona o cita a su portador.');
@@ -181,13 +257,11 @@ async function handleMessage(sock, msg) {
     return send(sock, group, `${tag(target)} ocupará el puesto de ${role}.`, [target]);
   }
   if (command === 'quitar' && !/^sancion(?:\s|$)/i.test(args)) {
-    if (!owner) return;
     const role = roleFor(args);
     if (!role) return send(sock, group, 'Indica un puesto válido.');
     delete members[role]; save('miembros', members);
     return send(sock, group, `El puesto de ${role} queda vacante.`);
   }
-  if (!authorized) return;
   if ((command === 'empezar' || command === 'terminar') && /^reunion$/i.test(args)) {
     const metadata = await groupInfo(sock, group);
     if (!await botIsAdmin(sock, metadata)) return send(sock, group, 'Necesito autoridad de administrador para imponer mi voluntad.');
