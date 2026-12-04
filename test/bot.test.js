@@ -196,3 +196,62 @@ test('comandos públicos, fichas y rechazo de jutsus desconocidos', async () => 
   await run('6@g.us', '.jutsu', normal);
   assert.equal(sent.length, count);
 });
+
+test('rangos, medallas y logros persisten y protegen la autorización', async () => {
+  const normal = '584246666666@s.whatsapp.net';
+  await run('1@g.us', '.profile', normal);
+  assert.match(sent.at(-1).text, /Rango Ninja: E/);
+  assert.ok(sent.at(-1).text.endsWith(WARNING));
+  for (const command of ['.subirrango @usuario', '.bajarrango @usuario', '.rango S @usuario', '.medalla @usuario Honor', '.quitarmedalla @usuario 1', '.logro @usuario Victoria', '.mision @usuario Vigilar', '.completarmision @usuario']) {
+    await run('1@g.us', command, normal, [target]);
+    assert.match(sent.at(-1).text, /No tienes autoridad/);
+  }
+  await run('1@g.us', '.rango S @usuario', owner, [normal]);
+  await run('1@g.us', '.subirrango @usuario', target, [normal]);
+  await run('1@g.us', '.bajarrango @usuario', target, [normal]);
+  await run('1@g.us', '.medalla @usuario Estrella de Amegakure', owner, [normal]);
+  await run('1@g.us', '.logro @usuario Añadió 7 usuarios en un día', owner, [normal]);
+  await run('1@g.us', '.perfil @usuario', normal, [normal]);
+  assert.match(sent.at(-1).text, /Rango Ninja: A/);
+  assert.match(sent.at(-1).text, /Estrella de Amegakure/);
+  assert.match(sent.at(-1).text, /Añadió 7 usuarios en un día/);
+  await run('1@g.us', '.quitarmedalla @usuario 1', owner, [normal]);
+  await run('1@g.us', '.quitarmedalla @usuario 0', owner, [normal]);
+  assert.match(sent.at(-1).text, /número de medalla válido/);
+  const saved = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')))[normal];
+  assert.equal(saved.rango, 'A');
+  assert.equal(saved.medallas.length, 0);
+  assert.equal(saved.logros[0].descripcion, 'Añadió 7 usuarios en un día');
+  assert.ok(saved.historial.some(entry => entry.accion.includes('Medalla retirada')));
+  await run('1@g.us', '.rango E @usuario', owner, [owner]);
+  await run('1@g.us', '.bajarrango @usuario', target, [owner]);
+  await run('1@g.us', '.profile @usuario', target, [owner]);
+  assert.match(sent.at(-1).text, /Rango Ninja: E/);
+});
+
+test('misiones por grupo, citas, perfiles e historial', async () => {
+  const person = '584247000000@s.whatsapp.net';
+  const quoted = text => ({ key: { remoteJid: '1@g.us', participant: owner }, message: { extendedTextMessage: { text, contextInfo: { participant: person } } } });
+  await handleMessage(sock, quoted('.mision Vigilar la frontera'));
+  await run('1@g.us', '.mision @usuario Otra misión', owner, [person]);
+  assert.match(sent.at(-1).text, /ya tiene una misión/);
+  await run('2@g.us', '.misiones', person);
+  assert.match(sent.at(-1).text, /No hay misiones/);
+  await run('1@g.us', '.misiones', person);
+  assert.match(sent.at(-1).text, /Vigilar la frontera/);
+  assert.deepEqual(sent.at(-1).mentions, [person]);
+  await run('1@g.us', '.profile', person);
+  assert.match(sent.at(-1).text, /Misión Activa: Vigilar la frontera/);
+  await run('1@g.us', '.historial', person);
+  assert.match(sent.at(-1).text, /Sanciones: 0\/5/);
+  assert.ok(sent.at(-1).text.endsWith(WARNING));
+  await handleMessage(sock, quoted('.completarmision'));
+  await run('1@g.us', '.profile', person);
+  assert.match(sent.at(-1).text, /Misión Activa: Ninguna/);
+  const saved = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')))[person];
+  assert.ok(saved.historial.some(entry => entry.accion.includes('Misión completada')));
+  await run('1@g.us', '.reglas', person);
+  assert.match(sent.at(-1).text, /LEYES DE AKATSUKI/);
+  await handleParticipants(sock, { id: '1@g.us', action: 'add', participants: [{ id: person }] });
+  assert.ok(sent.at(-1).text.endsWith('Escribe .reglas.'));
+});
