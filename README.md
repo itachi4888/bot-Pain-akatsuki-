@@ -35,15 +35,15 @@ Si configuras `AUTH_DIR` por separado, también debe estar en almacenamiento per
 
 ## Multimedia
 
-Sube opcionalmente `media/pain_menu.jpg` y `media/pain_akatsuki.mp3` antes de construir la imagen Docker. Sin imagen, el menú se envía como texto; sin audio, la presentación continúa sin él. El audio se envía tal como se pidió, con `ptt: true` y `mimetype: audio/mp4`; algunos clientes de WhatsApp podrían no reproducir un MP3 etiquetado como MP4. Para mayor compatibilidad, el archivo debe contener audio realmente compatible con ese MIME, aunque conserve el nombre indicado.
+Sube opcionalmente `media/pain_menu.jpg` y `media/pain_akatsuki.mp3` antes de construir la imagen Docker. Sin imagen, el menú se envía como texto. Si falta el MP3 local, el bot intentará enviar el audio desde el enlace de Myinstants proporcionado; el hosting necesita acceso a ese sitio. Si la descarga falla, la presentación se envía sin audio. El archivo local tiene prioridad y permite funcionar sin acceso a Myinstants. El audio se envía tal como se pidió, con `ptt: true` y `mimetype: audio/mp4`; algunos clientes de WhatsApp podrían no reproducir un MP3 etiquetado como MP4. Para mayor compatibilidad, el archivo debe contener audio realmente compatible con ese MIME, aunque conserve el nombre indicado.
 
 ## Comandos
 
 - `.pain`: el Dueño activa o desactiva el grupo actual.
 - `.menu`, `.equipo`, `.presentacion`, `.presentar`, `.akatsuki`: disponibles para todos en grupos activos.
-- `.asignar Itachi @usuario`, `.quitar Itachi`: solo el Dueño; se admite mencionar o citar al asignar. Puestos: Itachi, Konan, Kisame, Deidara, Sasori, Hidan, Kakuzu, Tobi, Zetsu y Orochimaru. Cada persona ocupa como máximo un puesto.
+- `.asignar Itachi @usuario`, `.quitar Itachi`: solo el Dueño; se admite mencionar o citar al asignar. Puestos: Itachi, Konan, Kisame, Deidara, Sasori, Hidan, Kakuzu, Obito, Zetsu y Orochimaru. Cada persona ocupa como máximo un puesto.
 - `.bienvenida`, `.empezar reunion`, `.terminar reunion`, `.convocacion`, `.expulsar @usuario`, `.kick @usuario`, `.expulsar de akatsuki @usuario`, `.sancion @usuario`, `.merito @usuario`, `.quitar sancion @usuario`: Dueño o miembro asignado. Para acciones sobre usuarios se acepta mención o respuesta citada.
 
-Los méritos y sanciones se compensan mutuamente. Al alcanzar cinco sanciones se intenta expulsar al usuario y se reinicia el contador solo si WhatsApp confirma la expulsión. Si falla, el contador permanece en cinco para permitir un nuevo intento; el Dueño nunca es expulsado. La resolución de identidades LID depende de los datos disponibles en Baileys: si WhatsApp no proporciona el vínculo entre LID y número, puede ser necesario volver a mencionar al usuario o esperar a que se resuelva.
+Los méritos y sanciones se compensan mutuamente. Al alcanzar cinco sanciones se intenta expulsar al usuario y se reinicia el contador solo si WhatsApp confirma la expulsión. Si falla, el contador permanece en cinco para permitir un nuevo intento; el Dueño nunca es expulsado. La resolución de identidades LID depende de los datos disponibles en Baileys: si WhatsApp no proporciona el vínculo entre LID y número, puede ser necesario volver a mencionar al usuario o esperar a que se resuelva. Por seguridad, no se expulsa a un participante cuya identidad no pueda verificarse como distinta del Dueño.
 
 Ejecuta `npm test` para las pruebas locales. Estas usan un cliente simulado y no sustituyen la verificación con una cuenta y grupo reales. El uso de bibliotecas no oficiales puede estar sujeto a las políticas de WhatsApp.

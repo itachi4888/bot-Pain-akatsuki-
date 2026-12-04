@@ -10,7 +10,9 @@ const DATA_DIR = path.resolve(process.env.DATA_DIR || './data');
 const AUTH_DIR = path.resolve(process.env.AUTH_DIR || path.join(DATA_DIR, 'auth'));
 const MENU_IMAGE = './media/pain_menu.jpg';
 const SPEECH_AUDIO = './media/pain_akatsuki.mp3';
-const ROLES = ['Itachi', 'Konan', 'Kisame', 'Deidara', 'Sasori', 'Hidan', 'Kakuzu', 'Tobi', 'Zetsu', 'Orochimaru'];
+const SPEECH_AUDIO_URL = 'https://www.myinstants.com/media/sounds/tmpfrnrbdpw.mp3';
+const ROLES = ['Itachi', 'Konan', 'Kisame', 'Deidara', 'Sasori', 'Hidan', 'Kakuzu', 'Obito', 'Zetsu', 'Orochimaru'];
+const PRESENTATION_ROLES = ['Konan', 'Itachi', 'Kisame', 'Sasori', 'Deidara', 'Kakuzu', 'Hidan', 'Orochimaru', 'Zetsu'];
 const WARNING = 'Solo puedes tener 5 sanciones acumuladas, si llegas al límite serás expulsado por desleal a nuestros principios.';
 const logger = pino({ level: 'silent' });
 
@@ -33,6 +35,12 @@ function save(name, data) {
   const temp = `${file}.tmp`;
   writeFileSync(temp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
   renameSync(temp, file);
+}
+// Conserva la asignación existente al renombrar el puesto.
+if (members.Tobi && !members.Obito) {
+  members.Obito = members.Tobi;
+  delete members.Tobi;
+  save('miembros', members);
 }
 const norm = jid => jid ? jidNormalizedUser(jid) : '';
 const tag = jid => '@' + jid.split('@')[0];
@@ -78,10 +86,10 @@ async function targetOf(sock, context) {
   return canonical(sock, context.mentionedJid?.[0] || context.participant || '');
 }
 function roleFor(value) { return ROLES.find(role => role.toLowerCase() === value.toLowerCase()); }
-function roster() {
-  return ROLES.map(role => `| ${role}: ${members[role] ? tag(members[role]) : 'Vacante'}`).join('\n');
+function roster(roles = ROLES) {
+  return roles.map(role => `| ${role}: ${members[role] ? tag(members[role]) : 'Vacante'}`).join('\n');
 }
-function rosterMentions() { return [...new Set(ROLES.map(role => members[role]).filter(Boolean))]; }
+function rosterMentions(roles = ROLES) { return [...new Set(roles.map(role => members[role]).filter(Boolean))]; }
 const menu = `╔══『 AKATSUKI 』══\n| *El dolor conduce a la paz.*\n|\n| .pain — activar o desactivar el grupo\n| .menu — mostrar este menú\n| .bienvenida — activar o desactivar entradas y salidas\n| .asignar [personaje] @usuario — asignar puesto\n| .quitar [personaje] — liberar puesto\n| .equipo — consultar los puestos\n| .presentacion / .presentar / .akatsuki — presentar Akatsuki\n| .empezar reunion / .terminar reunion — controlar la reunión\n| .convocacion — convocar al grupo\n| .expulsar / .kick / .expulsar de akatsuki @usuario — expulsar\n| .sancion @usuario — imponer sanción\n| .merito @usuario — conceder mérito\n| .quitar sancion @usuario — retirar sanción\n╚══════════════`;
 async function send(sock, group, text, mentions = []) { await sock.sendMessage(group, { text, mentions }); }
 async function groupInfo(sock, group) { return sock.groupMetadata(group); }
@@ -91,6 +99,18 @@ async function botIsAdmin(sock, metadata) {
     if ((await same(sock, p.id, sock.user?.id) || await same(sock, p.id, sock.user?.lid) || await same(sock, p.phoneNumber, sock.user?.id)) && (p.admin === 'admin' || p.admin === 'superadmin')) return true;
   }
   return false;
+}
+// Nunca expulsar un LID cuya identidad no pueda verificarse: podría ser el Dueño.
+async function safeRemovalTarget(sock, metadata, target) {
+  const identity = await canonical(sock, target);
+  for (const p of metadata.participants) {
+    if (await same(sock, p.id, target) || await same(sock, p.lid, target) || await same(sock, p.phoneNumber, target)) {
+      const pn = await canonical(sock, p.phoneNumber || p.id);
+      if (!pn.endsWith('@s.whatsapp.net') || await isOwner(sock, pn) || await isOwner(sock, identity)) return '';
+      return p.id;
+    }
+  }
+  return '';
 }
 async function removeParticipant(sock, group, target) {
   const result = await sock.groupParticipantsUpdate(group, [target], 'remove');
@@ -102,7 +122,7 @@ async function presentMembers(sock, metadata) {
   for (const p of metadata.participants) {
     const identity = await participantIdentity(sock, p);
     for (const member of rosterMentions()) {
-      if (await same(sock, identity, member) || await same(sock, p.id, member)) { result.push(p.id); break; }
+      if (await same(sock, identity, member) || await same(sock, p.id, member) || await same(sock, p.lid, member)) { result.push(p.id); break; }
     }
   }
   return [...new Set(result)];
@@ -135,8 +155,12 @@ async function handleMessage(sock, msg) {
   }
   if (command === 'equipo' && !args) return send(sock, group, `『 AKATSUKI 』\n${roster()}`, rosterMentions());
   if (['presentacion', 'presentar', 'akatsuki'].includes(command) && !args) {
-    await send(sock, group, `『 AKATSUKI 』\n\nSomos Akatsuki. El mundo está encadenado al odio y a la guerra. Conocer el dolor es el primer paso para comprender la paz. Reuniremos las bestias con cola y construiremos un poder ante el que las naciones teman volver a combatir.\n\nEsta es la organización que cumplirá esa voluntad:\n${roster()}\n\nContemplad el dolor. Conoced el dolor. Solo entonces comprenderéis la paz.`, rosterMentions());
-    if (existsSync(SPEECH_AUDIO)) { try { await sock.sendMessage(group, { audio: { url: SPEECH_AUDIO }, mimetype: 'audio/mp4', ptt: true }); } catch { /* El audio es opcional. */ } }
+    const roles = members.Obito ? [...PRESENTATION_ROLES, 'Obito'] : PRESENTATION_ROLES;
+    await send(sock, group, `*Akatsuki se ha reunido...*\n\n${roster(roles)}`, rosterMentions(roles));
+    try {
+      const audio = existsSync(SPEECH_AUDIO) ? SPEECH_AUDIO : SPEECH_AUDIO_URL;
+      await sock.sendMessage(group, { audio: { url: audio }, mimetype: 'audio/mp4', ptt: true });
+    } catch { /* Si el audio no está disponible, la presentación ya fue enviada. */ }
     return;
   }
   const authorized = await isAuthorized(sock, sender);
@@ -187,8 +211,10 @@ async function handleMessage(sock, msg) {
     if (await isOwner(sock, target)) return send(sock, group, 'El Líder no puede ser expulsado.');
     const metadata = await groupInfo(sock, group);
     if (!await botIsAdmin(sock, metadata)) return send(sock, group, 'Necesito autoridad de administrador para expulsar.');
-    await send(sock, group, `${tag(target)}, tu presencia ya no tiene valor para Akatsuki.`, [target]);
-    try { await removeParticipant(sock, group, target); } catch { await send(sock, group, 'La expulsión ha sido rechazada.'); }
+    const removalTarget = await safeRemovalTarget(sock, metadata, target);
+    if (!removalTarget) return send(sock, group, 'No puedo verificar que el objetivo sea un miembro distinto del Líder.');
+    await send(sock, group, `${tag(removalTarget)}, tu presencia ya no tiene valor para Akatsuki.`, [removalTarget]);
+    try { await removeParticipant(sock, group, removalTarget); } catch { await send(sock, group, 'La expulsión ha sido rechazada.'); }
     return;
   }
   const record = discipline[target] || { sanciones: 0, meritos: 0 };
@@ -202,7 +228,9 @@ async function handleMessage(sock, msg) {
         try {
           const metadata = await groupInfo(sock, group);
           if (!await botIsAdmin(sock, metadata)) throw new Error('sin autoridad');
-          await removeParticipant(sock, group, target);
+          const removalTarget = await safeRemovalTarget(sock, metadata, target);
+          if (!removalTarget) throw new Error('identidad no verificable');
+          await removeParticipant(sock, group, removalTarget);
           record.sanciones = 0; save('disciplina', discipline);
           outcome = '\nHa sido expulsado por deslealtad. Su contador de sanciones vuelve a cero.';
         } catch { outcome = '\nLa expulsión no pudo ejecutarse. La sanción permanece registrada.'; }
@@ -241,7 +269,7 @@ async function connect() {
       try {
         const code = await sock.requestPairingCode(BOT_NUMBER);
         console.log(`Código de emparejamiento de WhatsApp: ${code}`);
-      } catch (err) { console.error('No se pudo solicitar el código de emparejamiento:', err.message); }
+      } catch (err) { pairingRequested = false; console.error('No se pudo solicitar el código de emparejamiento; se reintentará:', err.message); }
     }
     if (update.connection === 'open') { retries = 0; console.log('Conexión de WhatsApp establecida.'); }
     if (update.connection === 'close') {
