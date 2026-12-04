@@ -129,3 +129,70 @@ test('el servidor HTTP responde con el estado del proceso', async () => {
     await new Promise((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
   }
 });
+
+test('extras aparecen y admiten asignación por administradores y miembros', async () => {
+  const admin = '584243333333@s.whatsapp.net';
+  const extra = '584244444444@s.whatsapp.net';
+  const second = '584245555555@s.whatsapp.net';
+  const original = sock.groupMetadata;
+  sock.groupMetadata = async () => ({ participants: [{ id: bot, admin: 'admin' }, { id: admin, admin: 'superadmin' }, { id: target }] });
+  try {
+    await run('1@g.us', '.asignar Madara @usuario', admin, [extra]);
+    await run('1@g.us', '.asignar Sasuke @usuario', target, [second]);
+    await run('1@g.us', '.equipo', admin);
+    assert.match(sent.at(-1).text, /Otros:\n◈ \*Madara Uchiha:\* @584244444444\n◈ \*Sasuke Uchiha:\* @584245555555\n◈ \*Nagato Uzumaki:\* Vacante/);
+    assert.deepEqual(sent.at(-1).mentions, [target, extra, second]);
+    await run('1@g.us', '.presentar', admin);
+    assert.match(sent.at(-2).text, /◈ \*Madara Uchiha:\* @584244444444/);
+    assert.ok(sent.at(-2).mentions.includes(extra));
+    await run('1@g.us', '.quitar Madara', admin);
+    await run('1@g.us', '.quitar Sasuke', target);
+    await run('1@g.us', '.asignar Nagato @usuario', admin, [extra]);
+    await run('1@g.us', '.quitar Nagato', admin);
+    const count = sent.length;
+    await run('1@g.us', '.pain', admin);
+    assert.equal(sent.length, count);
+    await run('1@g.us', '.menu', admin);
+    assert.match(sent.at(-1).text, /AKATSUKI/);
+  } finally { sock.groupMetadata = original; }
+});
+
+test('usuarios normales reciben rechazo y no alteran datos', async () => {
+  const normal = '584246666666@s.whatsapp.net';
+  for (const command of ['.asignar Madara @usuario', '.quitar Itachi', '.bienvenida', '.empezar reunion', '.terminar reunion', '.convocacion', '.expulsar @usuario', '.kick @usuario', '.expulsar de akatsuki @usuario', '.sancion @usuario', '.merito @usuario', '.quitar sancion @usuario']) {
+    await run('1@g.us', command, normal, [target]);
+    assert.match(sent.at(-1).text, /No tienes autoridad/);
+  }
+  await run('1@g.us', '.equipo', normal);
+  assert.match(sent.at(-1).text, /Itachi: @584241111111/);
+});
+
+test('comandos públicos, fichas y rechazo de jutsus desconocidos', async () => {
+  const normal = '584246666666@s.whatsapp.net';
+  for (const name of ['pain', 'konan', 'itachi', 'kisame', 'sasori', 'deidara', 'kakuzu', 'hidan', 'orochimaru', 'zetsu', 'tobi', 'obito', 'madara', 'nagato', 'sasuke']) {
+    await run('1@g.us', `.info ${name}`, normal);
+    assert.match(sent.at(-1).text, /Origen:.*\n◈ Anillo:.*\n◈ Compañero:.*\n◈ Especialidad:/);
+  }
+  for (const command of ['.info', '.info desconocido']) {
+    await run('1@g.us', command, normal);
+    assert.match(sent.at(-1).text, /Disponibles:.*pain.*sasuke/);
+  }
+  await run('1@g.us', '.llegue', normal);
+  assert.deepEqual(sent.at(-1).mentions, [normal]);
+  assert.match(sent.at(-1).text, /PRESENCIA/);
+  await run('1@g.us', '.me retiro', normal);
+  assert.match(sent.at(-1).text, /RETIRADA/);
+  for (const command of ['.rw', '.rw algo']) {
+    await run('1@g.us', command, normal);
+    assert.equal(sent.at(-1).text, '¿Crees que en nuestra organización estoy para lanzarte chicas kawaii aleatorias? Te equivocas, @584246666666. Yo soy el líder de Akatsuki; mantente a la altura de nuestros ideales y filosofía.');
+    assert.deepEqual(sent.at(-1).mentions, [normal]);
+  }
+  for (const command of ['.jutsu', '.jutsu!', '.me otra']) {
+    await run('1@g.us', command, normal);
+    assert.equal(sent.at(-1).text, 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.');
+  }
+  const count = sent.length;
+  for (const command of ['...', '..hola', '.']) await run('1@g.us', command, normal);
+  await run('6@g.us', '.jutsu', normal);
+  assert.equal(sent.length, count);
+});

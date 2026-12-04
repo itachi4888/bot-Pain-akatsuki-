@@ -40,9 +40,9 @@ Sube opcionalmente `media/pain_menu.jpg` y `media/pain_akatsuki.mp3` antes de co
 ## Comandos
 
 - `.pain`: el Dueño activa o desactiva el grupo actual.
-- `.menu`, `.equipo`, `.presentacion`, `.presentar`, `.akatsuki`: disponibles para todos en grupos activos.
-- `.asignar Itachi @usuario`, `.quitar Itachi`: solo el Dueño; se admite mencionar o citar al asignar. Puestos: Itachi, Konan, Kisame, Deidara, Sasori, Hidan, Kakuzu, Obito, Zetsu y Orochimaru. Cada persona ocupa como máximo un puesto.
-- `.bienvenida`, `.empezar reunion`, `.terminar reunion`, `.convocacion`, `.expulsar @usuario`, `.kick @usuario`, `.expulsar de akatsuki @usuario`, `.sancion @usuario`, `.merito @usuario`, `.quitar sancion @usuario`: Dueño o miembro asignado. Para acciones sobre usuarios se acepta mención o respuesta citada.
+- `.menu`, `.equipo`, `.presentacion`, `.presentar`, `.akatsuki`, `.info [personaje]`, `.llegue`, `.me retiro`, `.rw [texto]`: disponibles para todos en grupos activos.
+- `.asignar Itachi @usuario`, `.quitar Itachi`: Dueño, administradores del grupo o miembros asignados; se admite mencionar o citar al asignar. Puestos: Itachi, Konan, Kisame, Deidara, Sasori, Hidan, Kakuzu, Obito, Zetsu, Orochimaru, Madara, Sasuke y Nagato. Cada persona ocupa como máximo un puesto.
+- `.bienvenida`, `.empezar reunion`, `.terminar reunion`, `.convocacion`, `.expulsar @usuario`, `.kick @usuario`, `.expulsar de akatsuki @usuario`, `.sancion @usuario`, `.merito @usuario`, `.quitar sancion @usuario`: Dueño, administradores del grupo o miembros asignados. Para acciones sobre usuarios se acepta mención o respuesta citada.
 
 Los méritos y sanciones se compensan mutuamente. Al alcanzar cinco sanciones se intenta expulsar al usuario y se reinicia el contador solo si WhatsApp confirma la expulsión. Si falla, el contador permanece en cinco para permitir un nuevo intento; el Dueño nunca es expulsado. La resolución de identidades LID depende de los datos disponibles en Baileys: si WhatsApp no proporciona el vínculo entre LID y número, puede ser necesario volver a mencionar al usuario o esperar a que se resuelva. Por seguridad, no se expulsa a un participante cuya identidad no pueda verificarse como distinta del Dueño.
 
