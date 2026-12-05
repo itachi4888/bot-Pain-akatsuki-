@@ -19,7 +19,7 @@ Los números indicados son también los valores por defecto configurables al pri
 
 El bot abre un servidor HTTP ligero en `0.0.0.0` y el puerto indicado por `PORT` (por defecto, 10000), compatible con la detección de puerto de Render. Responde `Pain está activo` con código 200; esta respuesta confirma que el proceso HTTP está activo, no que WhatsApp esté conectado. Algunas plataformas suspenden servicios gratuitos o no ofrecen discos persistentes: comprueba sus condiciones antes de elegirlas. No hay garantía de funcionamiento 24/7 en planes que duermen o detienen procesos.
 
-`DATA_DIR` permite cambiar el directorio de datos; por defecto es `./data`. Contiene `grupos.json`, `miembros.json`, `disciplina.json` y `auth/`, que se crean automáticamente. **Los archivos locales de un contenedor son efímeros**: para conservar datos y sesión entre despliegues o reemplazos, monta un volumen persistente escribible en `DATA_DIR`. Un servicio sin disco persistente perderá esos archivos. Usa una sola instancia: los archivos no están diseñados para acceso concurrente entre réplicas. Haz copias de seguridad privadas del volumen.
+`DATA_DIR` permite cambiar el directorio de datos; por defecto es `./data`. Contiene `grupos.json`, `miembros.json`, `disciplina.json`, `perfiles.json` y `auth/`, que se crean automáticamente. **Los archivos locales de un contenedor son efímeros**: para conservar datos y sesión entre despliegues o reemplazos, monta un volumen persistente escribible en `DATA_DIR`. Un servicio sin disco persistente perderá esos archivos. Usa una sola instancia: los archivos no están diseñados para acceso concurrente entre réplicas. Haz copias de seguridad privadas del volumen.
 
 Ejemplo con Docker:
 
@@ -40,6 +40,8 @@ Sube opcionalmente `media/pain_menu.jpg` y `media/pain_akatsuki.mp3` antes de co
 ## Comandos
 
 - `.pain`: el Dueño activa o desactiva el grupo actual.
+- `.profile` / `.perfil [@usuario]`, `.historial [@usuario]`, `.misiones`, `.reglas`: públicos. Rango, medallas y logros son globales; las misiones activas son independientes por grupo.
+- `.subirrango`, `.bajarrango`, `.rango [E/D/C/B/A/S]`, `.medalla`, `.quitarmedalla`, `.logro`, `.mision` y `.completarmision` requieren Dueño, administrador o miembro asignado. Menciona o cita al destinatario; para eliminar una medalla usa su número en el perfil. Una misión activa debe completarse antes de asignar otra en el mismo grupo.
 - `.menu`, `.equipo`, `.presentacion`, `.presentar`, `.akatsuki`, `.info [personaje]`, `.llegue`, `.me retiro`, `.rw [texto]`: disponibles para todos en grupos activos.
 - `.asignar Itachi @usuario`, `.quitar Itachi`: Dueño, administradores del grupo o miembros asignados; se admite mencionar o citar al asignar. Puestos: Itachi, Konan, Kisame, Deidara, Sasori, Hidan, Kakuzu, Obito, Zetsu, Orochimaru, Madara, Sasuke y Nagato. Cada persona ocupa como máximo un puesto.
 - `.bienvenida`, `.empezar reunion`, `.terminar reunion`, `.convocacion`, `.expulsar @usuario`, `.kick @usuario`, `.expulsar de akatsuki @usuario`, `.sancion @usuario`, `.merito @usuario`, `.quitar sancion @usuario`: Dueño, administradores del grupo o miembros asignados. Para acciones sobre usuarios se acepta mención o respuesta citada.

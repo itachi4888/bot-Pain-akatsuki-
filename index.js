@@ -33,6 +33,8 @@ function load(name) {
 const groups = load('grupos');
 const members = load('miembros');
 const discipline = load('disciplina');
+const profiles = load('perfiles');
+const RANKS = ['E', 'D', 'C', 'B', 'A', 'S'];
 function save(name, data) {
   const file = path.join(DATA_DIR, `${name}.json`);
   const temp = `${file}.tmp`;
@@ -99,19 +101,30 @@ function extraRoster() {
 }
 const menu = `╔══『 AKATSUKI 』══
 | *El dolor conduce a la paz.*
-| *Públicos*
+| *Identidad y Perfil*
+| .profile / .perfil [@usuario] — expediente ninja
+| .historial [@usuario] — disciplina
+| .llegue / .me retiro — presencia o retirada
+| *Misiones e Información*
+| .misiones — misiones activas
+| .reglas — leyes de Akatsuki
 | .menu — consultar el menú
 | .equipo — consultar los puestos
 | .presentacion / .presentar / .akatsuki — presentación
 | .info [personaje] — consultar una ficha
-| .llegue / .me retiro — anunciar presencia o retirada
 | .rw [texto] — recibir mi respuesta
-| *Administración y disciplina*
+| *Administración y Rango*
+| .subirrango / .bajarrango @usuario
+| .rango [E/D/C/B/A/S] @usuario
+| .medalla @usuario [nombre] / .quitarmedalla @usuario [número]
+| .logro @usuario [descripción]
+| .mision @usuario [descripción] / .completarmision @usuario
 | .asignar [personaje] @usuario / .quitar [personaje]
 | .bienvenida — controlar entradas y salidas
 | .empezar reunion / .terminar reunion
 | .convocacion — convocar al grupo
 | .expulsar / .kick / .expulsar de akatsuki @usuario
+| *Disciplina*
 | .sancion / .merito / .quitar sancion @usuario
 | *Solo el Dueño*
 | .pain — activar o desactivar el grupo
@@ -187,6 +200,29 @@ async function presentMembers(sock, metadata) {
   return [...new Set(result)];
 }
 
+// El rango, las medallas y los logros son globales; las misiones activas pertenecen al grupo.
+function profileOf(jid) {
+  return profiles[jid] || { rango: 'E', medallas: [], logros: [], misiones: {}, historial: [] };
+}
+function storeProfile(jid, profile) { profiles[jid] = profile; save('perfiles', profiles); }
+function addHistory(profile, action) { profile.historial.push({ fecha: new Date().toISOString(), accion: action }); }
+function argumentAfterMention(args, context) {
+  return context.mentionedJid?.length ? args.replace(/(^|\s)@\S+/, '$1').trim() : args.trim();
+}
+async function roleName(sock, jid) {
+  const full = { Itachi: 'Itachi Uchiha', Kisame: 'Kisame Hoshigaki', Madara: 'Madara Uchiha', Sasuke: 'Sasuke Uchiha', Nagato: 'Nagato Uzumaki', Obito: 'Obito Uchiha' };
+  for (const role of ROLES) if (members[role] && await same(sock, members[role], jid)) return full[role] || role;
+  return 'Miembro / Aspirante';
+}
+function listItems(items, field) {
+  return items.length ? items.map((item, index) => `• ${index + 1}. ${item[field]} — ${item.fecha.slice(0, 10)}`).join('\n') : '• Ninguna';
+}
+const RULES = `『 LEYES DE AKATSUKI 』
+◈ Respeta a los miembros y acata las decisiones de la organización.
+◈ No ataques, acoses ni discrimines a quienes comparten este dominio.
+◈ No difundas contenido ilegal, datos privados ni publicidad no autorizada.
+◈ Cumple las misiones y conserva la disciplina durante las reuniones.
+◈ Las faltas tienen consecuencias. Comprende el dolor antes de exigir paz.`;
 async function handleMessage(sock, msg) {
   const group = msg.key.remoteJid;
   if (!group?.endsWith('@g.us') || !msg.message) return;
@@ -194,7 +230,7 @@ async function handleMessage(sock, msg) {
   if (!text.startsWith('.')) return;
   const initial = text.match(/^\.([\p{L}]+)/u);
   if (!initial) return;
-  const registered = new Set(['pain', 'menu', 'equipo', 'presentacion', 'presentar', 'akatsuki', 'info', 'llegue', 'me', 'rw', 'bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito']);
+  const registered = new Set(['pain', 'menu', 'equipo', 'presentacion', 'presentar', 'akatsuki', 'info', 'llegue', 'me', 'rw', 'bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'profile', 'perfil', 'mision', 'misiones', 'completarmision', 'historial', 'reglas']);
   if (!registered.has(initial[1].toLowerCase())) {
     if (groups[group]?.active) await send(sock, group, 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.');
     return;
@@ -235,7 +271,22 @@ async function handleMessage(sock, msg) {
   if (command === 'llegue' && !args) return send(sock, group, `『 PRESENCIA 』 — ${tag(mention)} ha hecho acto de presencia ante los ojos de Akatsuki. Que tu voluntad permanezca firme.`, [mention]);
   if (command === 'me' && /^retiro$/i.test(args)) return send(sock, group, `『 RETIRADA 』 — ${tag(mention)} se retira de este lugar. Recuerda el dolor que nos une hasta tu regreso.`, [mention]);
   if (command === 'rw') return send(sock, group, `¿Crees que en nuestra organización estoy para lanzarte chicas kawaii aleatorias? Te equivocas, ${tag(mention)}. Yo soy el líder de Akatsuki; mantente a la altura de nuestros ideales y filosofía.`, [mention]);
-  const adminCommands = ['bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito'];
+  if (command === 'reglas' && !args) return send(sock, group, RULES);
+  if (command === 'misiones' && !args) {
+    const entries = Object.entries(profiles).filter(([, p]) => p.misiones?.[group]);
+    if (!entries.length) return send(sock, group, '『 MISIONES 』\nNo hay misiones activas en este dominio.');
+    const lines = entries.map(([jid, p]) => `◈ ${tag(jid)} — ${p.misiones[group].descripcion}`);
+    return send(sock, group, `『 MISIONES 』\n${lines.join('\n')}`, entries.map(([jid]) => jid));
+  }
+  if ((command === 'profile' || command === 'perfil' || command === 'historial')) {
+    const jid = context.mentionedJid?.[0] ? await canonical(sock, context.mentionedJid[0]) : await canonical(sock, sender);
+    const profile = profileOf(jid);
+    const record = discipline[jid] || { sanciones: 0, meritos: 0 };
+    if (command === 'historial') return send(sock, group, `『 HISTORIAL 』\n◈ Usuario: ${tag(jid)}\n◈ Méritos: ${record.meritos}\n◈ Sanciones: ${record.sanciones}/5\n${WARNING}`, [jid]);
+    const role = await roleName(sock, jid);
+    return send(sock, group, `『 PERFIL NINJA 』\n◈ Usuario: ${tag(jid)}\n◈ Puesto: ${role}\n◈ Rango Ninja: ${profile.rango}\n◈ Disciplina: ${record.meritos} méritos | ${record.sanciones}/5 sanciones\n◈ Misión Activa: ${profile.misiones[group]?.descripcion || 'Ninguna'}\n◈ Medallas de Honor:\n${listItems(profile.medallas, 'nombre')}\n◈ Logros:\n${listItems(profile.logros, 'descripcion')}\n${WARNING}`, [jid]);
+  }
+  const adminCommands = ['bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'mision', 'completarmision'];
   if (!adminCommands.includes(command)) return;
   let authorized = await isAuthorized(sock, sender) || await isAuthorized(sock, msg.key.participant);
   if (!authorized) {
@@ -243,6 +294,48 @@ async function handleMessage(sock, msg) {
     catch { return send(sock, group, 'No puedo verificar tu autoridad en este dominio.'); }
   }
   if (!authorized) return send(sock, group, 'No tienes autoridad para imponer tu voluntad en Akatsuki.');
+  const progressionCommands = ['subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'mision', 'completarmision'];
+  if (progressionCommands.includes(command)) {
+    const jid = await targetOf(sock, context);
+    if (!jid) return send(sock, group, 'Menciona o cita al objetivo de tu orden.');
+    const profile = profileOf(jid);
+    const value = argumentAfterMention(args, context);
+    if (['subirrango', 'bajarrango', 'rango'].includes(command)) {
+      const index = RANKS.indexOf(profile.rango);
+      let next;
+      if (command === 'rango') {
+        next = value.toUpperCase();
+        if (!RANKS.includes(next)) return send(sock, group, 'Indica un rango válido: E, D, C, B, A o S.');
+      } else next = RANKS[Math.max(0, Math.min(RANKS.length - 1, (index < 0 ? 0 : index) + (command === 'subirrango' ? 1 : -1)))];
+      if (next !== profile.rango) { addHistory(profile, `Rango: ${profile.rango} → ${next}`); profile.rango = next; storeProfile(jid, profile); }
+      return send(sock, group, `${tag(jid)} | Rango ninja: ${next}. La voluntad determina el ascenso.`, [jid]);
+    }
+    if (command === 'medalla' || command === 'logro') {
+      if (!value) return send(sock, group, command === 'medalla' ? 'Indica el nombre de la medalla.' : 'Indica la descripción del logro.');
+      const fecha = new Date().toISOString();
+      if (command === 'medalla') profile.medallas.push({ nombre: value, fecha });
+      else profile.logros.push({ descripcion: value, fecha });
+      addHistory(profile, `${command === 'medalla' ? 'Medalla' : 'Logro'}: ${value}`); storeProfile(jid, profile);
+      return send(sock, group, `${tag(jid)}, ${command === 'medalla' ? 'recibes la medalla de honor' : 'tu logro queda registrado'}: ${value}. Tu voluntad deja huella.`, [jid]);
+    }
+    if (command === 'quitarmedalla') {
+      if (!/^[1-9]\d*$/.test(value) || Number(value) > profile.medallas.length) return send(sock, group, 'Indica un número de medalla válido según el perfil.');
+      const [removed] = profile.medallas.splice(Number(value) - 1, 1);
+      addHistory(profile, `Medalla retirada: ${removed.nombre}`); storeProfile(jid, profile);
+      return send(sock, group, `${tag(jid)}, la medalla ${removed.nombre} ha sido retirada del expediente.`, [jid]);
+    }
+    if (command === 'mision') {
+      if (!value) return send(sock, group, 'Indica la misión que debe cumplir el objetivo.');
+      if (profile.misiones[group]) return send(sock, group, `${tag(jid)} ya tiene una misión activa en este dominio.`, [jid]);
+      profile.misiones[group] = { descripcion: value, fecha: new Date().toISOString() };
+      addHistory(profile, `Misión asignada en ${group}: ${value}`); storeProfile(jid, profile);
+      return send(sock, group, `${tag(jid)}, tu misión es: ${value}. Cumple la voluntad de Akatsuki.`, [jid]);
+    }
+    const mission = profile.misiones[group];
+    if (!mission) return send(sock, group, `${tag(jid)} no tiene una misión activa en este dominio.`, [jid]);
+    delete profile.misiones[group]; addHistory(profile, `Misión completada en ${group}: ${mission.descripcion}`); storeProfile(jid, profile);
+    return send(sock, group, `${tag(jid)} ha cumplido su misión: ${mission.descripcion}. Tu determinación ha sido reconocida.`, [jid]);
+  }
   if (command === 'bienvenida' && !args) {
     groups[group].welcome = !groups[group].welcome; save('grupos', groups);
     return send(sock, group, groups[group].welcome ? 'Vigilaré las entradas y las deserciones.' : 'Las entradas y deserciones quedarán en silencio.');
@@ -324,7 +417,7 @@ async function handleParticipants(sock, update) {
     const jid = typeof participant === 'string' ? participant : participant.id;
     if (!jid) continue;
     const text = update.action === 'add'
-      ? `Has entrado en los dominios de nuestra organización, ${tag(jid)}. Aquí conocerás el verdadero significado del dolor y la paz. Lee las reglas o serás descartado.`
+      ? `Has entrado en los dominios de nuestra organización, ${tag(jid)}. Aquí conocerás el verdadero significado del dolor y la paz. Lee las reglas o serás descartado. Escribe .reglas.`
       : `${tag(jid)} ha desertado Akatsuki. Los débiles no soportan el peso de nuestra voluntad.`;
     await send(sock, update.id, text, [jid]);
   }
