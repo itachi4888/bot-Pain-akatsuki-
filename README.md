@@ -19,7 +19,7 @@ Los números indicados son también los valores por defecto configurables al pri
 
 El bot abre un servidor HTTP ligero en `0.0.0.0` y el puerto indicado por `PORT` (por defecto, 10000), compatible con la detección de puerto de Render. Responde `Pain está activo` con código 200; esta respuesta confirma que el proceso HTTP está activo, no que WhatsApp esté conectado. Algunas plataformas suspenden servicios gratuitos o no ofrecen discos persistentes: comprueba sus condiciones antes de elegirlas. No hay garantía de funcionamiento 24/7 en planes que duermen o detienen procesos.
 
-`DATA_DIR` permite cambiar el directorio de datos; por defecto es `./data`. Contiene `grupos.json`, `miembros.json`, `disciplina.json`, `perfiles.json` y `auth/`, que se crean automáticamente. **Los archivos locales de un contenedor son efímeros**: para conservar datos y sesión entre despliegues o reemplazos, monta un volumen persistente escribible en `DATA_DIR`. Un servicio sin disco persistente perderá esos archivos. Usa una sola instancia: los archivos no están diseñados para acceso concurrente entre réplicas. Haz copias de seguridad privadas del volumen.
+`DATA_DIR` permite cambiar el directorio de datos; por defecto es `./data`. Contiene `grupos.json`, `miembros.json`, `disciplina.json`, `perfiles.json`, `clanes.json` y `auth/`, que se crean automáticamente. **Los archivos locales de un contenedor son efímeros**: para conservar datos y sesión entre despliegues o reemplazos, monta un volumen persistente escribible en `DATA_DIR`. Un servicio sin disco persistente perderá esos archivos. Usa una sola instancia: los archivos no están diseñados para acceso concurrente entre réplicas. Haz copias de seguridad privadas del volumen.
 
 Ejemplo con Docker:
 
@@ -33,6 +33,12 @@ docker logs -f pain
 
 Si configuras `AUTH_DIR` por separado, también debe estar en almacenamiento persistente. El usuario `node` del contenedor debe poder escribir en el volumen.
 
+## Copias manuales por WhatsApp
+
+Solo el Dueño o el bot pueden solicitar `.respaldo`, desde su chat privado o desde un grupo activo. Los documentos JSON del directorio de datos se envían al chat privado del solicitante, sin incluir `auth/` ni `creds.json`. Para restaurar, responde en WhatsApp a un documento recibido del respaldo con `.restaurar`; el archivo se valida y se recarga inmediatamente. El límite de restauración es de 10 MB por archivo. Las copias pueden contener datos personales: guárdalas de forma privada.
+
+El respaldo es manual y no incluye la sesión de WhatsApp. No reemplaza un volumen persistente: tras perder el almacenamiento efímero tendrás que volver a vincular la cuenta antes de restaurar y los cambios desde la última copia se perderán.
+
 ## Multimedia
 
 Sube opcionalmente `media/pain_menu.jpg` y `media/pain_akatsuki.mp3` antes de construir la imagen Docker. Sin imagen, el menú se envía como texto. Si falta el MP3 local, el bot intentará enviar el audio desde el enlace de Myinstants proporcionado; el hosting necesita acceso a ese sitio. Si la descarga falla, la presentación se envía sin audio. El archivo local tiene prioridad y permite funcionar sin acceso a Myinstants. El audio se envía tal como se pidió, con `ptt: true` y `mimetype: audio/mp4`; algunos clientes de WhatsApp podrían no reproducir un MP3 etiquetado como MP4. Para mayor compatibilidad, el archivo debe contener audio realmente compatible con ese MIME, aunque conserve el nombre indicado.
@@ -40,6 +46,9 @@ Sube opcionalmente `media/pain_menu.jpg` y `media/pain_akatsuki.mp3` antes de co
 ## Comandos
 
 - `.pain`: el Dueño activa o desactiva el grupo actual.
+- `.top` / `.jerarquia`: clasificación global de usuarios registrados y participantes del grupo actual, por rango y méritos.
+- `.quitarlogro @usuario [número]`: Dueño, bot, administradores o miembros asignados; elimina el logro indicado por su número en el perfil.
+- `.eliminarclan [nombre]`: solo el Dueño o el bot; elimina un clan registrado y su referencia en los perfiles. Este proyecto no incluye comandos para crear clanes.
 - `.profile` / `.perfil [@usuario]`, `.historial [@usuario]`, `.misiones`, `.reglas`: públicos. Rango, medallas y logros son globales; las misiones activas son independientes por grupo.
 - `.subirrango`, `.bajarrango`, `.rango [E/D/C/B/A/S]`, `.medalla`, `.quitarmedalla`, `.logro`, `.mision` y `.completarmision` requieren Dueño, administrador o miembro asignado. Menciona o cita al destinatario; para eliminar una medalla usa su número en el perfil. Una misión activa debe completarse antes de asignar otra en el mismo grupo.
 - `.menu`, `.equipo`, `.presentacion`, `.presentar`, `.akatsuki`, `.info [personaje]`, `.llegue`, `.me retiro`, `.rw [texto]`: disponibles para todos en grupos activos.
