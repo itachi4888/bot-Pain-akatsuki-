@@ -407,3 +407,65 @@ test('rango S+, auditoría y límites del pergamino', async () => {
   await run('1@g.us', '.bajarrango @usuario', owner, [ninja]);
   assert.match(sent.at(-1).text, /Rango ninja: S\./);
 });
+
+test('clanes: creación restringida, pertenencia global y eliminación', async () => {
+  const user1 = '584249000001@s.whatsapp.net';
+  const user2 = '584249000002@s.whatsapp.net';
+  await run('1@g.us', '.crearclan Uchiha', user1);
+  assert.match(sent.at(-1).text, /No tienes autoridad/);
+  await run('1@g.us', '.crearclan Uchiha', owner);
+  await run('1@g.us', '.crearclan uchiha', owner);
+  assert.match(sent.at(-1).text, /ya existe/);
+  await run('1@g.us', '.crearclan Uzumaki', owner);
+  await run('1@g.us', '.crearclan Senju', owner);
+  await run('1@g.us', '.crearclan Hyuga', owner);
+  assert.match(sent.at(-1).text, /tres clanes/);
+  await run('1@g.us', '.unirmeclan UCHIHA', user1);
+  await run('2@g.us', '.unirmeclan uchiha', user2);
+  await run('1@g.us', '.unirmeclan Senju', user1);
+  assert.match(sent.at(-1).text, /Ya perteneces/);
+  await run('2@g.us', '.clan Uchiha', user1);
+  assert.match(sent.at(-1).text, /Miembros: 2/);
+  assert.deepEqual(sent.at(-1).mentions, [user1, user2]);
+  await run('1@g.us', '.clanes', user1);
+  assert.match(sent.at(-1).text, /Uchiha — 2 miembros/);
+  await run('1@g.us', '.profile', user1);
+  assert.match(sent.at(-1).text, /Clan: Uchiha/);
+  await run('2@g.us', '.salirclan', user1);
+  await run('2@g.us', '.unirmeclan Senju', user1);
+  await run('1@g.us', '.eliminarclan Uchiha', owner);
+  await run('1@g.us', '.profile', user2);
+  assert.match(sent.at(-1).text, /Clan: Ninguno/);
+  const data = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')));
+  assert.equal(data[user1].clan, 'Senju');
+  assert.equal(data[user2].clan, undefined);
+  const clans = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'clanes.json')));
+  assert.deepEqual(Object.keys(clans), ['Uzumaki', 'Senju']);
+});
+
+test('la restauración no permite superar el límite de clanes ni duplicar nombres', async () => {
+  const { Readable } = await import('node:stream');
+  const quote = { stanzaId: 'copia', participant: bot, quotedMessage: { documentMessage: { fileName: 'clanes.json', caption: '『 RESPALDO AKATSUKI 』', url: 'https://example.invalid' } } };
+  const message = { key: { remoteJid: owner }, message: { extendedTextMessage: { text: '.restaurar', contextInfo: quote } } };
+  const original = readFileSync(path.join(process.env.DATA_DIR, 'clanes.json'), 'utf8');
+  for (const data of [{ A: {}, B: {}, C: {}, D: {} }, { Uchiha: {}, uchiha: {} }]) {
+    await handleMessage(sock, message, async () => Readable.from([Buffer.from(JSON.stringify(data))]));
+    assert.match(sent.at(-1).text, /datos actuales permanecen intactos/);
+    assert.equal(readFileSync(path.join(process.env.DATA_DIR, 'clanes.json'), 'utf8'), original);
+  }
+});
+
+test('compras fallidas no descuentan y la donación a uno mismo se rechaza', async () => {
+  const ninja = '584249000003@s.whatsapp.net';
+  await run('1@g.us', '.buyperdon', ninja);
+  assert.match(sent.at(-1).text, /saldo es insuficiente/);
+  await run('1@g.us', '.buyrango', ninja);
+  assert.match(sent.at(-1).text, /saldo es insuficiente/);
+  await run('1@g.us', '.buytitulo Una voluntad', ninja);
+  assert.match(sent.at(-1).text, /saldo es insuficiente/);
+  await run('1@g.us', '.donar @usuario 1', ninja, [ninja]);
+  assert.match(sent.at(-1).text, /a ti mismo/);
+  await run('1@g.us', '.cartera', ninja);
+  assert.match(sent.at(-1).text, /Ryō: 0/);
+  assert.match(sent.at(-1).text, /Tickets de Perdón: 0/);
+});

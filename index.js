@@ -108,6 +108,9 @@ const menu = `╔══『 AKATSUKI 』══
 | .historial [@usuario] — disciplina
 | .top / .jerarquia — clasificación ninja
 | .llegue / .me retiro — presencia o retirada
+| *Clanes*
+| .clanes / .clan [nombre] — consultar clanes
+| .unirmeclan [nombre] / .salirclan — cambiar pertenencia
 | *Misiones e Información*
 | .misiones — misiones activas
 | .reglas — leyes de Akatsuki
@@ -138,7 +141,7 @@ const menu = `╔══『 AKATSUKI 』══
 | .sancion / .merito / .quitar sancion @usuario
 | *Solo el Dueño*
 | .pain — activar o desactivar el grupo
-| .eliminarclan [nombre] — borrar clan (Dueño o bot)
+| .crearclan / .eliminarclan [nombre] — administrar clanes (Dueño o bot)
 | .respaldo / .restaurar — copia de datos (Dueño o bot)
 ╚══════════════`;
 // Fichas breves; las relaciones y cargos pueden variar según la etapa de la historia.
@@ -268,7 +271,10 @@ function validState(name, data) {
   if (name === 'miembros') return Object.entries(data).every(([role, jid]) => ROLES.includes(role) && typeof jid === 'string' && /@(s\.whatsapp\.net|lid)$/.test(jid));
   if (name === 'disciplina') return values.every(v => isObject(v) && Number.isSafeInteger(v.sanciones) && v.sanciones >= 0 && v.sanciones <= 5 && Number.isSafeInteger(v.meritos) && v.meritos >= 0);
   if (name === 'perfiles') return values.every(p => isObject(p) && RANKS.includes(p.rango) && Array.isArray(p.medallas) && p.medallas.every(x => isObject(x) && typeof x.nombre === 'string' && typeof x.fecha === 'string') && Array.isArray(p.logros) && p.logros.every(x => isObject(x) && typeof x.descripcion === 'string' && typeof x.fecha === 'string') && Array.isArray(p.historial) && isObject(p.misiones) && Object.values(p.misiones).every(m => isObject(m) && typeof m.descripcion === 'string') && ['ryo', 'ticketsPerdon'].every(k => p[k] === undefined || (Number.isSafeInteger(p[k]) && p[k] >= 0)) && (p.titulo === undefined || (typeof p.titulo === 'string' && Array.from(p.titulo).length <= 25)) && (p.fechaIngreso === undefined || (typeof p.fechaIngreso === 'string' && Number.isFinite(Date.parse(p.fechaIngreso)))) && ['ultimoDiario', 'ultimoTrabajo'].every(k => p[k] == null || (Number.isSafeInteger(p[k]) && p[k] >= 0)));
-  if (name === 'clanes') return values.every(isObject);
+  if (name === 'clanes') {
+    const names = Object.keys(data);
+    return names.length <= 3 && new Set(names.map(clan => clan.toLocaleLowerCase())).size === names.length && values.every(isObject);
+  }
   return true;
 }
 function authSharesDataDirectory() { return DATA_DIR === AUTH_DIR || DATA_DIR.startsWith(AUTH_DIR + path.sep); }
@@ -327,7 +333,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
   if (!text.startsWith('.')) return;
   const initial = text.match(/^\.([\p{L}]+)/u);
   if (!initial) return;
-  const registered = new Set(['pain', 'menu', 'equipo', 'presentacion', 'presentar', 'akatsuki', 'info', 'llegue', 'me', 'rw', 'bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'profile', 'perfil', 'mision', 'misiones', 'completarmision', 'historial', 'reglas', 'quitarlogro', 'eliminarclan', 'top', 'jerarquia', 'respaldo', 'restaurar', 'diario', 'trabajar', 'patrullar', 'cartera', 'balance', 'donar', 'tienda', 'buyperdon', 'buytitulo', 'buyrango']);
+  const registered = new Set(['pain', 'menu', 'equipo', 'presentacion', 'presentar', 'akatsuki', 'info', 'llegue', 'me', 'rw', 'bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'profile', 'perfil', 'mision', 'misiones', 'completarmision', 'historial', 'reglas', 'quitarlogro', 'crearclan', 'eliminarclan', 'clanes', 'clan', 'unirmeclan', 'salirclan', 'top', 'jerarquia', 'respaldo', 'restaurar', 'diario', 'trabajar', 'patrullar', 'cartera', 'balance', 'donar', 'tienda', 'buyperdon', 'buytitulo', 'buyrango']);
   if (!registered.has(initial[1].toLowerCase())) {
     if (groups[group]?.active) await send(sock, group, 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.');
     return;
@@ -423,6 +429,45 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     storeProfile(senderId, p);
     return send(sock, group, `${tag(senderId)}, tu compra ha sido registrada. Saldo: ${p.ryo} Ryō.`, [senderId]);
   }
+  if (command === 'crearclan') {
+    if (!owner && !bot) return send(sock, group, 'No tienes autoridad para fundar un clan.');
+    const name = args.replace(/\s+/g, ' ').trim();
+    if (!/^[\p{L}\p{N}][\p{L}\p{N} -]{1,29}$/u.test(name) || ['__proto__', 'constructor', 'prototype'].includes(name.toLowerCase())) return send(sock, group, 'Indica un nombre válido de 2 a 30 letras, números, espacios o guiones.');
+    if (Object.keys(clans).some(clan => clan.toLocaleLowerCase() === name.toLocaleLowerCase())) return send(sock, group, 'Ese clan ya existe en nuestros registros.');
+    if (Object.keys(clans).length >= 3) return send(sock, group, 'Solo pueden existir tres clanes.');
+    clans[name] = { nombre: name, creadoPor: senderId, fecha: new Date().toISOString() };
+    save('clanes', clans);
+    return send(sock, group, `El clan ${name} ha sido fundado. Su voluntad será puesta a prueba.`);
+  }
+  if (command === 'clanes' && !args) {
+    const names = Object.keys(clans);
+    if (!names.length) return send(sock, group, '『 CLANES 』\nNingún clan ha sido fundado.');
+    const lines = names.map(name => `◈ ${name} — ${Object.values(profiles).filter(p => typeof p.clan === 'string' && p.clan.toLocaleLowerCase() === name.toLocaleLowerCase()).length} miembros`);
+    return send(sock, group, `『 CLANES 』\n${lines.join('\n')}`);
+  }
+  if (command === 'clan') {
+    const profile = ensureProfile(senderId);
+    const requested = args || profile.clan || '';
+    const name = Object.keys(clans).find(c => c.toLocaleLowerCase() === requested.toLocaleLowerCase());
+    if (!name) return send(sock, group, 'Ese clan no existe. Consulta .clanes.');
+    const people = Object.entries(profiles).filter(([, p]) => typeof p.clan === 'string' && p.clan.toLocaleLowerCase() === name.toLocaleLowerCase()).map(([jid]) => jid);
+    const listing = people.length ? people.map(jid => `• ${tag(jid)}`).join('\n') : '• Ninguno';
+    return send(sock, group, `『 CLAN ${name} 』\n◈ Miembros: ${people.length}\n${listing}`, people);
+  }
+  if (command === 'unirmeclan') {
+    const name = Object.keys(clans).find(c => c.toLocaleLowerCase() === args.replace(/\s+/g, ' ').trim().toLocaleLowerCase());
+    if (!name) return send(sock, group, 'Ese clan no existe. Consulta .clanes.');
+    const profile = ensureProfile(senderId);
+    if (profile.clan) return send(sock, group, `Ya perteneces al clan ${profile.clan}. Abandónalo antes de unirte a otro.`);
+    profile.clan = name; addHistory(profile, `Ingreso al clan ${name}`); storeProfile(senderId, profile);
+    return send(sock, group, `${tag(senderId)} se ha unido al clan ${name}. No traiciones su voluntad.`, [senderId]);
+  }
+  if (command === 'salirclan' && !args) {
+    const profile = ensureProfile(senderId);
+    if (!profile.clan) return send(sock, group, 'No perteneces a ningún clan.');
+    const previous = profile.clan; delete profile.clan; addHistory(profile, `Salida del clan ${previous}`); storeProfile(senderId, profile);
+    return send(sock, group, `${tag(senderId)} ha abandonado el clan ${previous}. Las decisiones tienen consecuencias.`, [senderId]);
+  }
   if (command === 'eliminarclan') {
     if (!owner && !bot) return send(sock, group, 'No tienes autoridad para eliminar un clan.');
     const clan = Object.keys(clans).find(name => name.toLowerCase() === args.toLowerCase());
@@ -454,7 +499,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     const record = discipline[jid] || { sanciones: 0, meritos: 0 };
     if (command === 'historial') return send(sock, group, `『 HISTORIAL 』\n◈ Usuario: ${tag(jid)}\n◈ Méritos: ${record.meritos}\n◈ Sanciones: ${record.sanciones}/5\n${WARNING}`, [jid]);
     const role = await roleName(sock, jid);
-    return send(sock, group, `『 PERFIL NINJA 』\n◈ Usuario: ${tag(jid)}\n◈ Puesto: ${role}\n◈ Rango Ninja: ${profile.rango}\n◈ Antigüedad: ${seniority(profile)}\n◈ Ryō: ${profile.ryo}\n◈ Tickets de Perdón: ${profile.ticketsPerdon}\n◈ Título: ${profile.titulo || 'Ninguno'}\n◈ Disciplina: ${record.meritos} méritos | ${record.sanciones}/5 sanciones\n◈ Misión Activa: ${profile.misiones[group]?.descripcion || 'Ninguna'}\n◈ Medallas de Honor:\n${listItems(profile.medallas, 'nombre')}\n◈ Logros:\n${listItems(profile.logros, 'descripcion')}\n${WARNING}`, [jid]);
+    return send(sock, group, `『 PERFIL NINJA 』\n◈ Usuario: ${tag(jid)}\n◈ Puesto: ${role}\n◈ Clan: ${profile.clan || 'Ninguno'}\n◈ Rango Ninja: ${profile.rango}\n◈ Antigüedad: ${seniority(profile)}\n◈ Ryō: ${profile.ryo}\n◈ Tickets de Perdón: ${profile.ticketsPerdon}\n◈ Título: ${profile.titulo || 'Ninguno'}\n◈ Disciplina: ${record.meritos} méritos | ${record.sanciones}/5 sanciones\n◈ Misión Activa: ${profile.misiones[group]?.descripcion || 'Ninguna'}\n◈ Medallas de Honor:\n${listItems(profile.medallas, 'nombre')}\n◈ Logros:\n${listItems(profile.logros, 'descripcion')}\n${WARNING}`, [jid]);
   }
   const adminCommands = ['bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'mision', 'completarmision', 'quitarlogro'];
   if (!adminCommands.includes(command)) return;
