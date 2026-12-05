@@ -206,7 +206,7 @@ test('rangos, medallas y logros persisten y protegen la autorización', async ()
     await run('1@g.us', command, normal, [target]);
     assert.match(sent.at(-1).text, /No tienes autoridad/);
   }
-  await run('1@g.us', '.rango S @usuario', owner, [normal]);
+  await run('1@g.us', '.rango A @usuario', owner, [normal]);
   await run('1@g.us', '.subirrango @usuario', target, [normal]);
   await run('1@g.us', '.bajarrango @usuario', target, [normal]);
   await run('1@g.us', '.medalla @usuario Estrella de Amegakure', owner, [normal]);
@@ -318,4 +318,92 @@ test('respaldo privado, restauración validada y borrado de clanes', async () =>
   await restore('disciplina.json', JSON.stringify({ [person]: { sanciones: 0, meritos: 8 } }));
   await run('1@g.us', '.historial @usuario', owner, [person]);
   assert.match(sent.at(-1).text, /Méritos: 8/);
+});
+
+test('diario y patrulla tienen plazos independientes y registran ingreso', async () => {
+  const ninja = '584241200001@s.whatsapp.net';
+  const previous = Date.now;
+  let now = 1800000000000;
+  Date.now = () => now;
+  try {
+    await run('1@g.us', 'un mensaje sin comando', ninja);
+    let data = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')));
+    assert.ok(data[ninja].fechaIngreso);
+    await run('1@g.us', '.diario', ninja);
+    assert.match(sent.at(-1).text, /75 Ryō/);
+    await run('1@g.us', '.diario', ninja);
+    assert.match(sent.at(-1).text, /24 h/);
+    await run('1@g.us', '.trabajar', ninja);
+    await run('1@g.us', '.patrullar', ninja);
+    assert.match(sent.at(-1).text, /8 h/);
+    now += 28800000;
+    await run('1@g.us', '.patrullar', ninja);
+    assert.match(sent.at(-1).text, /15 Ryō/);
+    now += 57600000;
+    await run('1@g.us', '.diario', ninja);
+    data = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')));
+    assert.equal(data[ninja].ryo, 180);
+    await run('1@g.us', '.profile', ninja);
+    assert.match(sent.at(-1).text, /Antigüedad:.*días.*meses/);
+  } finally { Date.now = previous; }
+});
+
+test('transferencias, tienda, misiones y ticket de perdón', async () => {
+  const ninja = '584241200002@s.whatsapp.net', recipient = '584241200003@s.whatsapp.net';
+  await run('1@g.us', '.profile', ninja);
+  await run('1@g.us', '.profile', recipient);
+  const current = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')));
+  current[ninja].ryo = 12000;
+  const { Readable } = await import('node:stream');
+  const restore = { key: { remoteJid: owner }, message: { extendedTextMessage: { text: '.restaurar', contextInfo: { stanzaId: 'documento', participant: bot, quotedMessage: { documentMessage: { fileName: 'perfiles.json', caption: '『 RESPALDO AKATSUKI 』', url: 'https://example.invalid' } } } } } };
+  await handleMessage(sock, restore, async () => Readable.from([Buffer.from(JSON.stringify(current))]));
+  assert.match(sent.at(-1).text, /restaurado/);
+  for (const value of ['0', '-1', '1.5', '999999999999999999999']) {
+    await run('1@g.us', `.donar @usuario ${value}`, ninja, [recipient]);
+    assert.match(sent.at(-1).text, /cantidad entera positiva/);
+  }
+  await run('1@g.us', '.donar @usuario 200', ninja, [recipient]);
+  await run('1@g.us', '.donar @usuario 999999', ninja, [recipient]);
+  assert.match(sent.at(-1).text, /saldo es insuficiente/);
+  await run('1@g.us', '.buyperdon', ninja);
+  await run('1@g.us', '.buytitulo Líder del alba', ninja);
+  await run('1@g.us', '.buyrango', ninja);
+  await run('1@g.us', '.profile', ninja);
+  assert.match(sent.at(-1).text, /Rango Ninja: D/);
+  assert.match(sent.at(-1).text, /Ryō: 4900/);
+  assert.match(sent.at(-1).text, /Tickets de Perdón: 1/);
+  assert.match(sent.at(-1).text, /Título: Líder del alba/);
+  await run('1@g.us', '.buytitulo 12345678901234567890123456', ninja);
+  assert.match(sent.at(-1).text, /25 caracteres/);
+  await run('1@g.us', '.rango A @usuario', owner, [ninja]);
+  await run('1@g.us', '.buyrango', ninja);
+  assert.match(sent.at(-1).text, /hasta el rango A/);
+  await run('1@g.us', '.mision @usuario Vigilar', owner, [recipient]);
+  await run('1@g.us', '.completarmision @usuario', owner, [recipient]);
+  await run('1@g.us', '.completarmision @usuario', owner, [recipient]);
+  await run('1@g.us', '.balance', recipient);
+  assert.match(sent.at(-1).text, /Ryō: 300/);
+  for (let i = 0; i < 5; i++) await run('1@g.us', '.sancion @usuario', owner, [ninja]);
+  assert.match(sent.at(-1).text, /Ticket de Perdón ha evitado/);
+  assert.ok(sent.at(-1).text.endsWith(WARNING));
+  await run('1@g.us', '.cartera', ninja);
+  assert.match(sent.at(-1).text, /Tickets de Perdón: 0/);
+  await run('1@g.us', '.historial', ninja);
+  assert.match(sent.at(-1).text, /Sanciones: 4\/5/);
+});
+
+test('rango S+, auditoría y límites del pergamino', async () => {
+  const ninja = '584241200004@s.whatsapp.net';
+  await run('1@g.us', '.rango S @usuario', owner, [ninja]);
+  await run('1@g.us', '.subirrango @usuario', owner, [ninja]);
+  assert.match(sent.at(-1).text, /Rango ninja: S\+/);
+  assert.match(sent.at(-1).text, /auditado.*Administrador/);
+  await run('1@g.us', '.rango S+ @usuario', owner, [ninja]);
+  assert.doesNotMatch(sent.at(-1).text, /auditado/);
+  await run('1@g.us', '.reglas', ninja);
+  assert.match(sent.at(-1).text, /auditado.*Administrador/);
+  await run('1@g.us', '.top', ninja);
+  assert.equal(sent.at(-1).mentions[0], ninja);
+  await run('1@g.us', '.bajarrango @usuario', owner, [ninja]);
+  assert.match(sent.at(-1).text, /Rango ninja: S\./);
 });
