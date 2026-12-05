@@ -35,7 +35,8 @@ const members = load('miembros');
 const discipline = load('disciplina');
 const profiles = load('perfiles');
 const clans = load('clanes');
-const RANKS = ['E', 'D', 'C', 'B', 'A', 'S'];
+const RANKS = ['E', 'D', 'C', 'B', 'A', 'S', 'S+'];
+const AUDIT_NOTICE = 'Todo miembro en Rango S+ con más de 3 a 4 meses de antigüedad en el bot será auditado para evaluar su ascenso a Administrador.';
 function save(name, data) {
   const file = path.join(DATA_DIR, `${name}.json`);
   const temp = `${file}.tmp`;
@@ -115,9 +116,16 @@ const menu = `╔══『 AKATSUKI 』══
 | .presentacion / .presentar / .akatsuki — presentación
 | .info [personaje] — consultar una ficha
 | .rw [texto] — recibir mi respuesta
+| *Economía ninja*
+| .cartera / .balance [@usuario] — consultar Ryō
+| .diario — 75 Ryō cada 24 horas
+| .trabajar / .patrullar — 15 Ryō cada 8 horas
+| .donar @usuario [cantidad] — transferir Ryō
+| .tienda — consultar artículos
+| .buyperdon / .buytitulo [texto] / .buyrango — comprar
 | *Administración y Rango*
 | .subirrango / .bajarrango @usuario
-| .rango [E/D/C/B/A/S] @usuario
+| .rango [E/D/C/B/A/S/S+] @usuario
 | .medalla @usuario [nombre] / .quitarmedalla @usuario [número]
 | .logro @usuario [descripción] / .quitarlogro @usuario [número]
 | .mision @usuario [descripción] / .completarmision @usuario
@@ -206,7 +214,28 @@ async function presentMembers(sock, metadata) {
 
 // El rango, las medallas y los logros son globales; las misiones activas pertenecen al grupo.
 function profileOf(jid) {
-  return profiles[jid] || { rango: 'E', medallas: [], logros: [], misiones: {}, historial: [] };
+  return profiles[jid] || { rango: 'E', medallas: [], logros: [], misiones: {}, historial: [], ryo: 0, ticketsPerdon: 0, titulo: '', fechaIngreso: new Date().toISOString(), ultimoDiario: null, ultimoTrabajo: null };
+}
+function ensureProfile(jid) {
+  const profile = profileOf(jid);
+  const defaults = { ryo: 0, ticketsPerdon: 0, titulo: '', fechaIngreso: new Date().toISOString(), ultimoDiario: null, ultimoTrabajo: null };
+  let changed = !profiles[jid];
+  for (const [key, value] of Object.entries(defaults)) if (profile[key] === undefined) { profile[key] = value; changed = true; }
+  if (changed) storeProfile(jid, profile);
+  return profile;
+}
+function seniority(profile) {
+  const start = new Date(profile.fechaIngreso);
+  const now = new Date();
+  const days = Math.max(0, Math.floor((now - start) / 86400000));
+  let months = (now.getUTCFullYear() - start.getUTCFullYear()) * 12 + now.getUTCMonth() - start.getUTCMonth();
+  if (now.getUTCDate() < start.getUTCDate()) months--;
+  return `${days} días | ${Math.max(0, months)} meses`;
+}
+function canAdd(amount, extra) { return Number.isSafeInteger(amount) && Number.isSafeInteger(amount + extra); }
+function timeRemaining(ms) {
+  const seconds = Math.ceil(ms / 1000);
+  return `${Math.floor(seconds / 3600)} h ${Math.floor((seconds % 3600) / 60)} min ${seconds % 60} s`;
 }
 function storeProfile(jid, profile) { profiles[jid] = profile; save('perfiles', profiles); }
 function addHistory(profile, action) { profile.historial.push({ fecha: new Date().toISOString(), accion: action }); }
@@ -226,7 +255,8 @@ const RULES = `『 LEYES DE AKATSUKI 』
 ◈ No ataques, acoses ni discrimines a quienes comparten este dominio.
 ◈ No difundas contenido ilegal, datos privados ni publicidad no autorizada.
 ◈ Cumple las misiones y conserva la disciplina durante las reuniones.
-◈ Las faltas tienen consecuencias. Comprende el dolor antes de exigir paz.`;
+◈ Las faltas tienen consecuencias. Comprende el dolor antes de exigir paz.
+◈ ${AUDIT_NOTICE}`;
 const BACKUP_MARKER = '『 RESPALDO AKATSUKI 』';
 const MAX_RESTORE_BYTES = 10 * 1024 * 1024;
 const stateFiles = { grupos: groups, miembros: members, disciplina: discipline, perfiles: profiles, clanes: clans };
@@ -237,7 +267,7 @@ function validState(name, data) {
   if (name === 'grupos') return values.every(g => isObject(g) && (g.active === undefined || typeof g.active === 'boolean') && (g.welcome === undefined || typeof g.welcome === 'boolean')) && values.filter(g => g.active).length <= 5;
   if (name === 'miembros') return Object.entries(data).every(([role, jid]) => ROLES.includes(role) && typeof jid === 'string' && /@(s\.whatsapp\.net|lid)$/.test(jid));
   if (name === 'disciplina') return values.every(v => isObject(v) && Number.isSafeInteger(v.sanciones) && v.sanciones >= 0 && v.sanciones <= 5 && Number.isSafeInteger(v.meritos) && v.meritos >= 0);
-  if (name === 'perfiles') return values.every(p => isObject(p) && RANKS.includes(p.rango) && Array.isArray(p.medallas) && p.medallas.every(x => isObject(x) && typeof x.nombre === 'string' && typeof x.fecha === 'string') && Array.isArray(p.logros) && p.logros.every(x => isObject(x) && typeof x.descripcion === 'string' && typeof x.fecha === 'string') && Array.isArray(p.historial) && isObject(p.misiones) && Object.values(p.misiones).every(m => isObject(m) && typeof m.descripcion === 'string'));
+  if (name === 'perfiles') return values.every(p => isObject(p) && RANKS.includes(p.rango) && Array.isArray(p.medallas) && p.medallas.every(x => isObject(x) && typeof x.nombre === 'string' && typeof x.fecha === 'string') && Array.isArray(p.logros) && p.logros.every(x => isObject(x) && typeof x.descripcion === 'string' && typeof x.fecha === 'string') && Array.isArray(p.historial) && isObject(p.misiones) && Object.values(p.misiones).every(m => isObject(m) && typeof m.descripcion === 'string') && ['ryo', 'ticketsPerdon'].every(k => p[k] === undefined || (Number.isSafeInteger(p[k]) && p[k] >= 0)) && (p.titulo === undefined || (typeof p.titulo === 'string' && Array.from(p.titulo).length <= 25)) && (p.fechaIngreso === undefined || (typeof p.fechaIngreso === 'string' && Number.isFinite(Date.parse(p.fechaIngreso)))) && ['ultimoDiario', 'ultimoTrabajo'].every(k => p[k] == null || (Number.isSafeInteger(p[k]) && p[k] >= 0)));
   if (name === 'clanes') return values.every(isObject);
   return true;
 }
@@ -289,11 +319,15 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
   const isGroup = group?.endsWith('@g.us');
   const isPrivate = group?.endsWith('@s.whatsapp.net') || group?.endsWith('@lid');
   if ((!isGroup && !isPrivate) || !msg.message) return;
+  if (isGroup && groups[group]?.active) {
+    const author = msg.key.fromMe ? (sock.user?.id || `${BOT_NUMBER}@s.whatsapp.net`) : (msg.key.participantAlt || msg.key.participant);
+    if (author) ensureProfile(await canonical(sock, author));
+  }
   const { text, context } = extract(msg.message);
   if (!text.startsWith('.')) return;
   const initial = text.match(/^\.([\p{L}]+)/u);
   if (!initial) return;
-  const registered = new Set(['pain', 'menu', 'equipo', 'presentacion', 'presentar', 'akatsuki', 'info', 'llegue', 'me', 'rw', 'bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'profile', 'perfil', 'mision', 'misiones', 'completarmision', 'historial', 'reglas', 'quitarlogro', 'eliminarclan', 'top', 'jerarquia', 'respaldo', 'restaurar']);
+  const registered = new Set(['pain', 'menu', 'equipo', 'presentacion', 'presentar', 'akatsuki', 'info', 'llegue', 'me', 'rw', 'bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'profile', 'perfil', 'mision', 'misiones', 'completarmision', 'historial', 'reglas', 'quitarlogro', 'eliminarclan', 'top', 'jerarquia', 'respaldo', 'restaurar', 'diario', 'trabajar', 'patrullar', 'cartera', 'balance', 'donar', 'tienda', 'buyperdon', 'buytitulo', 'buyrango']);
   if (!registered.has(initial[1].toLowerCase())) {
     if (groups[group]?.active) await send(sock, group, 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.');
     return;
@@ -321,6 +355,8 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     return send(sock, group, current.active ? 'Este dominio conocerá el dolor.' : 'Mi voluntad abandona este dominio.');
   }
   if (!groups[group]?.active) return;
+  const senderId = await canonical(sock, sender);
+  ensureProfile(senderId);
   if ((command === 'me' && !/^retiro$/i.test(args)) || (['empezar', 'terminar'].includes(command) && !/^reunion$/i.test(args))) return send(sock, group, 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.');
   if (command === 'menu' && !args) {
     if (existsSync(MENU_IMAGE)) return sock.sendMessage(group, { image: { url: MENU_IMAGE }, caption: menu });
@@ -342,6 +378,51 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
   if (command === 'me' && /^retiro$/i.test(args)) return send(sock, group, `『 RETIRADA 』 — ${tag(mention)} se retira de este lugar. Recuerda el dolor que nos une hasta tu regreso.`, [mention]);
   if (command === 'rw') return send(sock, group, `¿Crees que en nuestra organización estoy para lanzarte chicas kawaii aleatorias? Te equivocas, ${tag(mention)}. Yo soy el líder de Akatsuki; mantente a la altura de nuestros ideales y filosofía.`, [mention]);
   if (command === 'reglas' && !args) return send(sock, group, RULES);
+  if (command === 'tienda' && !args) return send(sock, group, `『 TIENDA OFICIAL 』\n◈ Ticket de Perdón — 1400 Ryō | .buyperdon\n• Evita la expulsión al llegar a 5 sanciones y deja 4/5.\n◈ Título Personalizado — 2500 Ryō | .buytitulo [texto]\n• Graba un título de hasta 25 caracteres.\n◈ Pergamino de Ascenso — 3000 Ryō | .buyrango\n• Sube un rango, hasta A; no concede S ni S+.`);
+  if (['cartera', 'balance'].includes(command)) {
+    const jid = context.mentionedJid?.[0] ? await canonical(sock, context.mentionedJid[0]) : senderId;
+    const p = ensureProfile(jid);
+    return send(sock, group, `『 CARTERA 』\n◈ Usuario: ${tag(jid)}\n◈ Ryō: ${p.ryo}\n◈ Tickets de Perdón: ${p.ticketsPerdon}\n◈ Título: ${p.titulo || 'Ninguno'}`, [jid]);
+  }
+  if (['diario', 'trabajar', 'patrullar'].includes(command) && !args) {
+    const p = ensureProfile(senderId);
+    const daily = command === 'diario';
+    const field = daily ? 'ultimoDiario' : 'ultimoTrabajo';
+    const interval = daily ? 86400000 : 28800000;
+    const reward = daily ? 75 : 15;
+    const now = Date.now();
+    const remaining = p[field] === null ? 0 : p[field] + interval - now;
+    if (remaining > 0) return send(sock, group, `Aún no has cumplido el plazo. Espera ${timeRemaining(remaining)}.`);
+    if (!canAdd(p.ryo, reward)) return send(sock, group, 'Tu saldo ha alcanzado el límite permitido.');
+    p.ryo += reward; p[field] = now; storeProfile(senderId, p);
+    return send(sock, group, `${tag(senderId)}, has recibido ${reward} Ryō. Tu saldo es ${p.ryo} Ryō.`, [senderId]);
+  }
+  if (command === 'donar') {
+    const jid = await targetOf(sock, context);
+    const value = argumentAfterMention(args, context);
+    if (!jid || !/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) return send(sock, group, 'Menciona o cita al destinatario e indica una cantidad entera positiva.');
+    if (await same(sock, senderId, jid)) return send(sock, group, 'No puedes transferirte Ryō a ti mismo.');
+    const from = ensureProfile(senderId), to = ensureProfile(jid), amount = Number(value);
+    if (from.ryo < amount) return send(sock, group, 'Tu saldo es insuficiente para esa transferencia.');
+    if (!canAdd(to.ryo, amount)) return send(sock, group, 'El saldo del destinatario supera el límite permitido.');
+    from.ryo -= amount; to.ryo += amount;
+    profiles[senderId] = from; profiles[jid] = to; save('perfiles', profiles);
+    return send(sock, group, `${tag(senderId)} ha transferido ${amount} Ryō a ${tag(jid)}.`, [senderId, jid]);
+  }
+  if (['buyperdon', 'buytitulo', 'buyrango'].includes(command)) {
+    const p = ensureProfile(senderId);
+    const price = command === 'buyperdon' ? 1400 : command === 'buytitulo' ? 2500 : 3000;
+    if (command === 'buytitulo' && (!args || Array.from(args).length > 25 || /[\r\n]/.test(args))) return send(sock, group, 'Indica un título de entre 1 y 25 caracteres en una sola línea.');
+    if (command === 'buyrango' && RANKS.indexOf(p.rango) >= RANKS.indexOf('A')) return send(sock, group, 'El pergamino solo permite ascender hasta el rango A.');
+    if (command === 'buyperdon' && !canAdd(p.ticketsPerdon, 1)) return send(sock, group, 'Has alcanzado el límite de tickets.');
+    if (p.ryo < price) return send(sock, group, `Tu saldo es insuficiente. Necesitas ${price} Ryō.`);
+    p.ryo -= price;
+    if (command === 'buyperdon') p.ticketsPerdon++;
+    else if (command === 'buytitulo') p.titulo = args;
+    else { const previous = p.rango; p.rango = RANKS[RANKS.indexOf(previous) + 1]; addHistory(p, `Rango: ${previous} → ${p.rango} (pergamino)`); }
+    storeProfile(senderId, p);
+    return send(sock, group, `${tag(senderId)}, tu compra ha sido registrada. Saldo: ${p.ryo} Ryō.`, [senderId]);
+  }
   if (command === 'eliminarclan') {
     if (!owner && !bot) return send(sock, group, 'No tienes autoridad para eliminar un clan.');
     const clan = Object.keys(clans).find(name => name.toLowerCase() === args.toLowerCase());
@@ -356,10 +437,10 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     try { for (const p of (await groupInfo(sock, group)).participants) users.add(p.phoneNumber || p.id); } catch { /* Los registros locales siguen disponibles. */ }
     const normalized = new Set();
     for (const jid of users) { const id = await canonical(sock, jid); if (id) normalized.add(id); }
-    const ranked = [...normalized].map(jid => ({ jid, rank: profileOf(jid).rango, merits: discipline[jid]?.meritos || 0 }))
-      .sort((a, b) => RANKS.indexOf(b.rank) - RANKS.indexOf(a.rank) || b.merits - a.merits || a.jid.localeCompare(b.jid)).slice(0, 5);
+    const ranked = [...normalized].map(jid => ({ jid, rank: profileOf(jid).rango, merits: discipline[jid]?.meritos || 0, ryo: profileOf(jid).ryo || 0 }))
+      .sort((a, b) => RANKS.indexOf(b.rank) - RANKS.indexOf(a.rank) || b.merits - a.merits || b.ryo - a.ryo || a.jid.localeCompare(b.jid)).slice(0, 5);
     if (!ranked.length) return send(sock, group, '『 JERARQUÍA 』\nNo hay miembros registrados.');
-    return send(sock, group, `『 JERARQUÍA 』\n${ranked.map((p, i) => `◈ ${i + 1}. ${tag(p.jid)} — Rango ${p.rank} | Méritos: ${p.merits}`).join('\n')}`, ranked.map(p => p.jid));
+    return send(sock, group, `『 JERARQUÍA 』\n${ranked.map((p, i) => `◈ ${i + 1}. ${tag(p.jid)} — Rango ${p.rank} | Méritos: ${p.merits} | Ryō: ${p.ryo}`).join('\n')}`, ranked.map(p => p.jid));
   }
   if (command === 'misiones' && !args) {
     const entries = Object.entries(profiles).filter(([, p]) => p.misiones?.[group]);
@@ -369,11 +450,11 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
   }
   if ((command === 'profile' || command === 'perfil' || command === 'historial')) {
     const jid = context.mentionedJid?.[0] ? await canonical(sock, context.mentionedJid[0]) : await canonical(sock, sender);
-    const profile = profileOf(jid);
+    const profile = ensureProfile(jid);
     const record = discipline[jid] || { sanciones: 0, meritos: 0 };
     if (command === 'historial') return send(sock, group, `『 HISTORIAL 』\n◈ Usuario: ${tag(jid)}\n◈ Méritos: ${record.meritos}\n◈ Sanciones: ${record.sanciones}/5\n${WARNING}`, [jid]);
     const role = await roleName(sock, jid);
-    return send(sock, group, `『 PERFIL NINJA 』\n◈ Usuario: ${tag(jid)}\n◈ Puesto: ${role}\n◈ Rango Ninja: ${profile.rango}\n◈ Disciplina: ${record.meritos} méritos | ${record.sanciones}/5 sanciones\n◈ Misión Activa: ${profile.misiones[group]?.descripcion || 'Ninguna'}\n◈ Medallas de Honor:\n${listItems(profile.medallas, 'nombre')}\n◈ Logros:\n${listItems(profile.logros, 'descripcion')}\n${WARNING}`, [jid]);
+    return send(sock, group, `『 PERFIL NINJA 』\n◈ Usuario: ${tag(jid)}\n◈ Puesto: ${role}\n◈ Rango Ninja: ${profile.rango}\n◈ Antigüedad: ${seniority(profile)}\n◈ Ryō: ${profile.ryo}\n◈ Tickets de Perdón: ${profile.ticketsPerdon}\n◈ Título: ${profile.titulo || 'Ninguno'}\n◈ Disciplina: ${record.meritos} méritos | ${record.sanciones}/5 sanciones\n◈ Misión Activa: ${profile.misiones[group]?.descripcion || 'Ninguna'}\n◈ Medallas de Honor:\n${listItems(profile.medallas, 'nombre')}\n◈ Logros:\n${listItems(profile.logros, 'descripcion')}\n${WARNING}`, [jid]);
   }
   const adminCommands = ['bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'mision', 'completarmision', 'quitarlogro'];
   if (!adminCommands.includes(command)) return;
@@ -387,17 +468,18 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
   if (progressionCommands.includes(command)) {
     const jid = await targetOf(sock, context);
     if (!jid) return send(sock, group, 'Menciona o cita al objetivo de tu orden.');
-    const profile = profileOf(jid);
+    const profile = ensureProfile(jid);
     const value = argumentAfterMention(args, context);
     if (['subirrango', 'bajarrango', 'rango'].includes(command)) {
       const index = RANKS.indexOf(profile.rango);
       let next;
       if (command === 'rango') {
         next = value.toUpperCase();
-        if (!RANKS.includes(next)) return send(sock, group, 'Indica un rango válido: E, D, C, B, A o S.');
+        if (!RANKS.includes(next)) return send(sock, group, 'Indica un rango válido: E, D, C, B, A, S o S+.');
       } else next = RANKS[Math.max(0, Math.min(RANKS.length - 1, (index < 0 ? 0 : index) + (command === 'subirrango' ? 1 : -1)))];
+      const promoted = next === 'S+' && next !== profile.rango;
       if (next !== profile.rango) { addHistory(profile, `Rango: ${profile.rango} → ${next}`); profile.rango = next; storeProfile(jid, profile); }
-      return send(sock, group, `${tag(jid)} | Rango ninja: ${next}. La voluntad determina el ascenso.`, [jid]);
+      return send(sock, group, `${tag(jid)} | Rango ninja: ${next}. La voluntad determina el ascenso.${promoted ? `\n${AUDIT_NOTICE}` : ''}`, [jid]);
     }
     if (command === 'medalla' || command === 'logro') {
       if (!value) return send(sock, group, command === 'medalla' ? 'Indica el nombre de la medalla.' : 'Indica la descripción del logro.');
@@ -426,8 +508,9 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     }
     const mission = profile.misiones[group];
     if (!mission) return send(sock, group, `${tag(jid)} no tiene una misión activa en este dominio.`, [jid]);
-    delete profile.misiones[group]; addHistory(profile, `Misión completada en ${group}: ${mission.descripcion}`); storeProfile(jid, profile);
-    return send(sock, group, `${tag(jid)} ha cumplido su misión: ${mission.descripcion}. Tu determinación ha sido reconocida.`, [jid]);
+    if (!canAdd(profile.ryo, 100)) return send(sock, group, 'La recompensa supera el límite permitido. La misión permanece activa.');
+    delete profile.misiones[group]; profile.ryo += 100; addHistory(profile, `Misión completada en ${group}: ${mission.descripcion}`); storeProfile(jid, profile);
+    return send(sock, group, `${tag(jid)} ha cumplido su misión: ${mission.descripcion}. Recibe 100 Ryō. Tu determinación ha sido reconocida.`, [jid]);
   }
   if (command === 'bienvenida' && !args) {
     groups[group].welcome = !groups[group].welcome; save('grupos', groups);
@@ -484,7 +567,11 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     discipline[target] = record; save('disciplina', discipline);
     let outcome = '';
     if (record.sanciones >= 5) {
-      if (await isOwner(sock, target)) outcome = '\nEl Líder está protegido de la expulsión.';
+      const p = ensureProfile(target);
+      if (p.ticketsPerdon > 0) {
+        p.ticketsPerdon--; record.sanciones = 4; storeProfile(target, p); save('disciplina', discipline);
+        outcome = '\nUn Ticket de Perdón ha evitado su ejecución. Su cuenta queda en 4/5.';
+      } else if (await isOwner(sock, target)) outcome = '\nEl Líder está protegido de la expulsión.';
       else {
         try {
           const metadata = await groupInfo(sock, group);
@@ -505,10 +592,12 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
   return send(sock, group, `${tag(target)} | Sanciones: ${record.sanciones} | Méritos: ${record.meritos}.\n${WARNING}`, [target]);
 }
 async function handleParticipants(sock, update) {
-  if (!groups[update.id]?.active || !groups[update.id]?.welcome || !['add', 'remove'].includes(update.action)) return;
+  if (!groups[update.id]?.active || !['add', 'remove'].includes(update.action)) return;
   for (const participant of update.participants) {
     const jid = typeof participant === 'string' ? participant : participant.id;
     if (!jid) continue;
+    if (update.action === 'add') ensureProfile(await canonical(sock, typeof participant === 'string' ? jid : (participant.phoneNumber || jid)));
+    if (!groups[update.id]?.welcome) continue;
     const text = update.action === 'add'
       ? `Has entrado en los dominios de nuestra organización, ${tag(jid)}. Aquí conocerás el verdadero significado del dolor y la paz. Lee las reglas o serás descartado. Escribe .reglas.`
       : `${tag(jid)} ha desertado Akatsuki. Los débiles no soportan el peso de nuestra voluntad.`;

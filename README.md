@@ -46,11 +46,14 @@ Sube opcionalmente `media/pain_menu.jpg` y `media/pain_akatsuki.mp3` antes de co
 ## Comandos
 
 - `.pain`: el Dueño activa o desactiva el grupo actual.
-- `.top` / `.jerarquia`: clasificación global de usuarios registrados y participantes del grupo actual, por rango y méritos.
+- `.diario` otorga 75 Ryō cada 24 horas; `.trabajar` o `.patrullar`, 15 Ryō cada 8 horas. `.cartera` / `.balance [@usuario]` consulta el saldo y `.donar @usuario [cantidad]` transfiere Ryō.
+- `.tienda` muestra los artículos: `.buyperdon` (1400 Ryō), `.buytitulo [texto]` (2500 Ryō, máximo 25 caracteres) y `.buyrango` (3000 Ryō, solo hasta A). Completar una misión otorga 100 Ryō. El ticket evita la expulsión al alcanzar cinco sanciones y deja cuatro.
+- La promoción a S+ y `.reglas` anuncian la evaluación de antigüedad para un posible ascenso a administrador; el bot no concede ese cargo automáticamente.
+- `.top` / `.jerarquia`: clasificación global de usuarios registrados y participantes del grupo actual, por rango, méritos y Ryō, en ese orden.
 - `.quitarlogro @usuario [número]`: Dueño, bot, administradores o miembros asignados; elimina el logro indicado por su número en el perfil.
 - `.eliminarclan [nombre]`: solo el Dueño o el bot; elimina un clan registrado y su referencia en los perfiles. Este proyecto no incluye comandos para crear clanes.
-- `.profile` / `.perfil [@usuario]`, `.historial [@usuario]`, `.misiones`, `.reglas`: públicos. Rango, medallas y logros son globales; las misiones activas son independientes por grupo.
-- `.subirrango`, `.bajarrango`, `.rango [E/D/C/B/A/S]`, `.medalla`, `.quitarmedalla`, `.logro`, `.mision` y `.completarmision` requieren Dueño, administrador o miembro asignado. Menciona o cita al destinatario; para eliminar una medalla usa su número en el perfil. Una misión activa debe completarse antes de asignar otra en el mismo grupo.
+- `.profile` / `.perfil [@usuario]`, `.historial [@usuario]`, `.misiones`, `.reglas`: públicos. Rango, economía, medallas y logros son globales; las misiones activas son independientes por grupo.
+- `.subirrango`, `.bajarrango`, `.rango [E/D/C/B/A/S/S+]`, `.medalla`, `.quitarmedalla`, `.logro`, `.mision` y `.completarmision` requieren Dueño, administrador o miembro asignado. Menciona o cita al destinatario; para eliminar una medalla usa su número en el perfil. Una misión activa debe completarse antes de asignar otra en el mismo grupo. La fecha de ingreso se registra al detectar por primera vez al usuario en un grupo activo o cuando se incorpora; para perfiles anteriores sin fecha se usa su primer contacto tras la actualización, ya que no hay datos históricos.
 - `.menu`, `.equipo`, `.presentacion`, `.presentar`, `.akatsuki`, `.info [personaje]`, `.llegue`, `.me retiro`, `.rw [texto]`: disponibles para todos en grupos activos.
 - `.asignar Itachi @usuario`, `.quitar Itachi`: Dueño, administradores del grupo o miembros asignados; se admite mencionar o citar al asignar. Puestos: Itachi, Konan, Kisame, Deidara, Sasori, Hidan, Kakuzu, Obito, Zetsu, Orochimaru, Madara, Sasuke y Nagato. Cada persona ocupa como máximo un puesto.
 - `.bienvenida`, `.empezar reunion`, `.terminar reunion`, `.convocacion`, `.expulsar @usuario`, `.kick @usuario`, `.expulsar de akatsuki @usuario`, `.sancion @usuario`, `.merito @usuario`, `.quitar sancion @usuario`: Dueño, administradores del grupo o miembros asignados. Para acciones sobre usuarios se acepta mención o respuesta citada.
