@@ -1,6 +1,6 @@
-import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion, jidNormalizedUser, useMultiFileAuthState } from '@whiskeysockets/baileys';
+import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion, jidNormalizedUser, useMultiFileAuthState, downloadMediaMessage } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 
@@ -34,6 +34,7 @@ const groups = load('grupos');
 const members = load('miembros');
 const discipline = load('disciplina');
 const profiles = load('perfiles');
+const clans = load('clanes');
 const RANKS = ['E', 'D', 'C', 'B', 'A', 'S'];
 function save(name, data) {
   const file = path.join(DATA_DIR, `${name}.json`);
@@ -104,6 +105,7 @@ const menu = `╔══『 AKATSUKI 』══
 | *Identidad y Perfil*
 | .profile / .perfil [@usuario] — expediente ninja
 | .historial [@usuario] — disciplina
+| .top / .jerarquia — clasificación ninja
 | .llegue / .me retiro — presencia o retirada
 | *Misiones e Información*
 | .misiones — misiones activas
@@ -117,7 +119,7 @@ const menu = `╔══『 AKATSUKI 』══
 | .subirrango / .bajarrango @usuario
 | .rango [E/D/C/B/A/S] @usuario
 | .medalla @usuario [nombre] / .quitarmedalla @usuario [número]
-| .logro @usuario [descripción]
+| .logro @usuario [descripción] / .quitarlogro @usuario [número]
 | .mision @usuario [descripción] / .completarmision @usuario
 | .asignar [personaje] @usuario / .quitar [personaje]
 | .bienvenida — controlar entradas y salidas
@@ -128,6 +130,8 @@ const menu = `╔══『 AKATSUKI 』══
 | .sancion / .merito / .quitar sancion @usuario
 | *Solo el Dueño*
 | .pain — activar o desactivar el grupo
+| .eliminarclan [nombre] — borrar clan (Dueño o bot)
+| .respaldo / .restaurar — copia de datos (Dueño o bot)
 ╚══════════════`;
 // Fichas breves; las relaciones y cargos pueden variar según la etapa de la historia.
 const INFO = {
@@ -223,14 +227,73 @@ const RULES = `『 LEYES DE AKATSUKI 』
 ◈ No difundas contenido ilegal, datos privados ni publicidad no autorizada.
 ◈ Cumple las misiones y conserva la disciplina durante las reuniones.
 ◈ Las faltas tienen consecuencias. Comprende el dolor antes de exigir paz.`;
-async function handleMessage(sock, msg) {
+const BACKUP_MARKER = '『 RESPALDO AKATSUKI 』';
+const MAX_RESTORE_BYTES = 10 * 1024 * 1024;
+const stateFiles = { grupos: groups, miembros: members, disciplina: discipline, perfiles: profiles, clanes: clans };
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+function validState(name, data) {
+  if (!isObject(data) || Object.keys(data).some(key => ['__proto__', 'constructor', 'prototype'].includes(key))) return false;
+  const values = Object.values(data);
+  if (name === 'grupos') return values.every(g => isObject(g) && (g.active === undefined || typeof g.active === 'boolean') && (g.welcome === undefined || typeof g.welcome === 'boolean')) && values.filter(g => g.active).length <= 5;
+  if (name === 'miembros') return Object.entries(data).every(([role, jid]) => ROLES.includes(role) && typeof jid === 'string' && /@(s\.whatsapp\.net|lid)$/.test(jid));
+  if (name === 'disciplina') return values.every(v => isObject(v) && Number.isSafeInteger(v.sanciones) && v.sanciones >= 0 && v.sanciones <= 5 && Number.isSafeInteger(v.meritos) && v.meritos >= 0);
+  if (name === 'perfiles') return values.every(p => isObject(p) && RANKS.includes(p.rango) && Array.isArray(p.medallas) && p.medallas.every(x => isObject(x) && typeof x.nombre === 'string' && typeof x.fecha === 'string') && Array.isArray(p.logros) && p.logros.every(x => isObject(x) && typeof x.descripcion === 'string' && typeof x.fecha === 'string') && Array.isArray(p.historial) && isObject(p.misiones) && Object.values(p.misiones).every(m => isObject(m) && typeof m.descripcion === 'string'));
+  if (name === 'clanes') return values.every(isObject);
+  return true;
+}
+function authSharesDataDirectory() { return DATA_DIR === AUTH_DIR || DATA_DIR.startsWith(AUTH_DIR + path.sep); }
+function validBackupFile(name) {
+  return typeof name === 'string' && name.length <= 200 && name.endsWith('.json') && !/[\/\\\0]/.test(name) && name !== '.json' && name.toLowerCase() !== 'creds.json' && !authSharesDataDirectory();
+}
+function restoreData(filename, data) {
+  if (!validBackupFile(filename)) throw new Error('Nombre de archivo no permitido.');
+  const name = filename.slice(0, -5);
+  if (!validState(name, data)) throw new Error('El contenido no cumple el formato esperado.');
+  // Escritura atómica antes de modificar el estado de la instancia.
+  save(name, data);
+  const state = Object.hasOwn(stateFiles, name) ? stateFiles[name] : null;
+  if (state) { for (const key of Object.keys(state)) delete state[key]; Object.assign(state, data); }
+}
+async function handleBackup(sock, msg, command, sender, context, download) {
+  const privateJid = msg.key.fromMe ? `${BOT_NUMBER}@s.whatsapp.net` : await canonical(sock, sender);
+  if (!privateJid.endsWith('@s.whatsapp.net') && !privateJid.endsWith('@lid')) return;
+  if (command === 'respaldo') {
+    if (authSharesDataDirectory()) return send(sock, privateJid, 'No puedo respaldar: las credenciales comparten el directorio de datos.');
+    const files = readdirSync(DATA_DIR, { withFileTypes: true }).filter(entry => entry.isFile() && validBackupFile(entry.name)).map(entry => entry.name).sort();
+    if (!files.length) return send(sock, privateJid, 'No existen archivos de datos para respaldar.');
+    let failures = 0;
+    for (const file of files) {
+      try {
+        await sock.sendMessage(privateJid, { document: { url: path.join(DATA_DIR, file) }, fileName: file, mimetype: 'application/json', caption: BACKUP_MARKER });
+      } catch { failures++; }
+    }
+    if (failures) await send(sock, privateJid, `No pude enviar ${failures} archivo(s) del respaldo. Solicita la copia de nuevo.`);
+    return;
+  }
+  const quoted = contentOf(context.quotedMessage);
+  const doc = quoted.documentMessage;
+  if (!doc || doc.caption !== BACKUP_MARKER || !validBackupFile(doc.fileName || '') || !context.stanzaId) return send(sock, privateJid, 'Responde a un documento JSON de mi respaldo para restaurarlo.');
+  try {
+    if (Number(doc.fileLength || 0) > MAX_RESTORE_BYTES) throw new Error('El archivo supera el límite de 10 MB.');
+    const quotedMessage = { key: { remoteJid: msg.key.remoteJid, id: context.stanzaId, participant: context.participant, fromMe: true }, message: quoted };
+    const stream = await download(quotedMessage, 'stream', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+    const chunks = []; let size = 0;
+    for await (const chunk of stream) { size += chunk.length; if (size > MAX_RESTORE_BYTES) { stream.destroy?.(); throw new Error('El archivo supera el límite de 10 MB.'); } chunks.push(chunk); }
+    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    restoreData(doc.fileName, data);
+    await send(sock, privateJid, `El archivo ${doc.fileName} ha sido restaurado. Mi voluntad sigue intacta.`);
+  } catch { await send(sock, privateJid, 'No pude restaurar el archivo. Los datos actuales permanecen intactos.'); }
+}
+async function handleMessage(sock, msg, download = downloadMediaMessage) {
   const group = msg.key.remoteJid;
-  if (!group?.endsWith('@g.us') || !msg.message) return;
+  const isGroup = group?.endsWith('@g.us');
+  const isPrivate = group?.endsWith('@s.whatsapp.net') || group?.endsWith('@lid');
+  if ((!isGroup && !isPrivate) || !msg.message) return;
   const { text, context } = extract(msg.message);
   if (!text.startsWith('.')) return;
   const initial = text.match(/^\.([\p{L}]+)/u);
   if (!initial) return;
-  const registered = new Set(['pain', 'menu', 'equipo', 'presentacion', 'presentar', 'akatsuki', 'info', 'llegue', 'me', 'rw', 'bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'profile', 'perfil', 'mision', 'misiones', 'completarmision', 'historial', 'reglas']);
+  const registered = new Set(['pain', 'menu', 'equipo', 'presentacion', 'presentar', 'akatsuki', 'info', 'llegue', 'me', 'rw', 'bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'profile', 'perfil', 'mision', 'misiones', 'completarmision', 'historial', 'reglas', 'quitarlogro', 'eliminarclan', 'top', 'jerarquia', 'respaldo', 'restaurar']);
   if (!registered.has(initial[1].toLowerCase())) {
     if (groups[group]?.active) await send(sock, group, 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.');
     return;
@@ -239,9 +302,16 @@ async function handleMessage(sock, msg) {
   if (!match) return;
   const command = match[1].toLowerCase();
   const args = (match[2] || '').trim();
-  const sender = msg.key.fromMe ? norm(sock.user?.id) : norm(msg.key.participantAlt || msg.key.participant);
+  const sender = msg.key.fromMe ? norm(sock.user?.id || `${BOT_NUMBER}@s.whatsapp.net`) : norm(isGroup ? (msg.key.participantAlt || msg.key.participant) : (msg.key.remoteJidAlt || group));
   if (!sender) return;
   const owner = await isOwner(sock, sender);
+  const bot = msg.key.fromMe || await same(sock, sender, `${BOT_NUMBER}@s.whatsapp.net`);
+  if (['respaldo', 'restaurar'].includes(command)) {
+    if (!owner && !bot) return;
+    if (isGroup && !groups[group]?.active) return;
+    return handleBackup(sock, msg, command, sender, context, download);
+  }
+  if (!isGroup) return;
   if (command === 'pain' && !args) {
     if (!owner) return;
     const current = groups[group] || {};
@@ -272,6 +342,25 @@ async function handleMessage(sock, msg) {
   if (command === 'me' && /^retiro$/i.test(args)) return send(sock, group, `『 RETIRADA 』 — ${tag(mention)} se retira de este lugar. Recuerda el dolor que nos une hasta tu regreso.`, [mention]);
   if (command === 'rw') return send(sock, group, `¿Crees que en nuestra organización estoy para lanzarte chicas kawaii aleatorias? Te equivocas, ${tag(mention)}. Yo soy el líder de Akatsuki; mantente a la altura de nuestros ideales y filosofía.`, [mention]);
   if (command === 'reglas' && !args) return send(sock, group, RULES);
+  if (command === 'eliminarclan') {
+    if (!owner && !bot) return send(sock, group, 'No tienes autoridad para eliminar un clan.');
+    const clan = Object.keys(clans).find(name => name.toLowerCase() === args.toLowerCase());
+    if (!clan) return send(sock, group, 'Ese clan no existe en los registros.');
+    delete clans[clan];
+    for (const profile of Object.values(profiles)) if (typeof profile.clan === 'string' && profile.clan.toLowerCase() === clan.toLowerCase()) delete profile.clan;
+    save('clanes', clans); save('perfiles', profiles);
+    return send(sock, group, `El clan ${clan} ha sido borrado de nuestros registros.`);
+  }
+  if (['top', 'jerarquia'].includes(command) && !args) {
+    const users = new Set([...Object.keys(profiles), ...Object.keys(discipline), ...Object.values(members)]);
+    try { for (const p of (await groupInfo(sock, group)).participants) users.add(p.phoneNumber || p.id); } catch { /* Los registros locales siguen disponibles. */ }
+    const normalized = new Set();
+    for (const jid of users) { const id = await canonical(sock, jid); if (id) normalized.add(id); }
+    const ranked = [...normalized].map(jid => ({ jid, rank: profileOf(jid).rango, merits: discipline[jid]?.meritos || 0 }))
+      .sort((a, b) => RANKS.indexOf(b.rank) - RANKS.indexOf(a.rank) || b.merits - a.merits || a.jid.localeCompare(b.jid)).slice(0, 5);
+    if (!ranked.length) return send(sock, group, '『 JERARQUÍA 』\nNo hay miembros registrados.');
+    return send(sock, group, `『 JERARQUÍA 』\n${ranked.map((p, i) => `◈ ${i + 1}. ${tag(p.jid)} — Rango ${p.rank} | Méritos: ${p.merits}`).join('\n')}`, ranked.map(p => p.jid));
+  }
   if (command === 'misiones' && !args) {
     const entries = Object.entries(profiles).filter(([, p]) => p.misiones?.[group]);
     if (!entries.length) return send(sock, group, '『 MISIONES 』\nNo hay misiones activas en este dominio.');
@@ -286,15 +375,15 @@ async function handleMessage(sock, msg) {
     const role = await roleName(sock, jid);
     return send(sock, group, `『 PERFIL NINJA 』\n◈ Usuario: ${tag(jid)}\n◈ Puesto: ${role}\n◈ Rango Ninja: ${profile.rango}\n◈ Disciplina: ${record.meritos} méritos | ${record.sanciones}/5 sanciones\n◈ Misión Activa: ${profile.misiones[group]?.descripcion || 'Ninguna'}\n◈ Medallas de Honor:\n${listItems(profile.medallas, 'nombre')}\n◈ Logros:\n${listItems(profile.logros, 'descripcion')}\n${WARNING}`, [jid]);
   }
-  const adminCommands = ['bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'mision', 'completarmision'];
+  const adminCommands = ['bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'mision', 'completarmision', 'quitarlogro'];
   if (!adminCommands.includes(command)) return;
-  let authorized = await isAuthorized(sock, sender) || await isAuthorized(sock, msg.key.participant);
+  let authorized = bot || await isAuthorized(sock, sender) || await isAuthorized(sock, msg.key.participant);
   if (!authorized) {
     try { authorized = await senderIsGroupAdmin(sock, group, sender, msg.key.participant); }
     catch { return send(sock, group, 'No puedo verificar tu autoridad en este dominio.'); }
   }
   if (!authorized) return send(sock, group, 'No tienes autoridad para imponer tu voluntad en Akatsuki.');
-  const progressionCommands = ['subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'mision', 'completarmision'];
+  const progressionCommands = ['subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'mision', 'completarmision', 'quitarlogro'];
   if (progressionCommands.includes(command)) {
     const jid = await targetOf(sock, context);
     if (!jid) return send(sock, group, 'Menciona o cita al objetivo de tu orden.');
@@ -318,11 +407,15 @@ async function handleMessage(sock, msg) {
       addHistory(profile, `${command === 'medalla' ? 'Medalla' : 'Logro'}: ${value}`); storeProfile(jid, profile);
       return send(sock, group, `${tag(jid)}, ${command === 'medalla' ? 'recibes la medalla de honor' : 'tu logro queda registrado'}: ${value}. Tu voluntad deja huella.`, [jid]);
     }
-    if (command === 'quitarmedalla') {
-      if (!/^[1-9]\d*$/.test(value) || Number(value) > profile.medallas.length) return send(sock, group, 'Indica un número de medalla válido según el perfil.');
-      const [removed] = profile.medallas.splice(Number(value) - 1, 1);
-      addHistory(profile, `Medalla retirada: ${removed.nombre}`); storeProfile(jid, profile);
-      return send(sock, group, `${tag(jid)}, la medalla ${removed.nombre} ha sido retirada del expediente.`, [jid]);
+    if (command === 'quitarmedalla' || command === 'quitarlogro') {
+      const medal = command === 'quitarmedalla';
+      const items = medal ? profile.medallas : profile.logros;
+      const kind = medal ? 'medalla' : 'logro';
+      if (!/^[1-9]\d*$/.test(value) || Number(value) > items.length) return send(sock, group, `Indica un número de ${kind} válido según el perfil.`);
+      const [removed] = items.splice(Number(value) - 1, 1);
+      const title = medal ? removed.nombre : removed.descripcion;
+      addHistory(profile, `${medal ? 'Medalla retirada' : 'Logro retirado'}: ${title}`); storeProfile(jid, profile);
+      return send(sock, group, `${tag(jid)}, ${medal ? 'la medalla' : 'el logro'} ${title} ha sido retirado del expediente.`, [jid]);
     }
     if (command === 'mision') {
       if (!value) return send(sock, group, 'Indica la misión que debe cumplir el objetivo.');

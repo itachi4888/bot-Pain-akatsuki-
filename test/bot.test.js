@@ -255,3 +255,67 @@ test('misiones por grupo, citas, perfiles e historial', async () => {
   await handleParticipants(sock, { id: '1@g.us', action: 'add', participants: [{ id: person }] });
   assert.ok(sent.at(-1).text.endsWith('Escribe .reglas.'));
 });
+
+test('quitarlogro valida permisos, índice y conserva el historial', async () => {
+  const person = '584247000000@s.whatsapp.net';
+  await run('1@g.us', '.logro @usuario Victoria decisiva', owner, [person]);
+  await run('1@g.us', '.quitarlogro @usuario 1', person, [person]);
+  assert.match(sent.at(-1).text, /No tienes autoridad/);
+  await run('1@g.us', '.quitarlogro @usuario 0', owner, [person]);
+  assert.match(sent.at(-1).text, /número de logro válido/);
+  await run('1@g.us', '.quitarlogro @usuario 1', target, [person]);
+  const data = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')));
+  assert.equal(data[person].logros.length, 0);
+  assert.ok(data[person].historial.some(e => e.accion.includes('Logro retirado')));
+});
+
+test('clasificación ordena por rango y después por méritos', async () => {
+  const p1 = '584240000001@s.whatsapp.net', p2 = '584240000002@s.whatsapp.net', p3 = '584240000003@s.whatsapp.net';
+  await run('1@g.us', '.rango S @usuario', owner, [p1]);
+  await run('1@g.us', '.rango S @usuario', owner, [p2]);
+  await run('1@g.us', '.rango A @usuario', owner, [p3]);
+  await run('1@g.us', '.merito @usuario', owner, [p2]);
+  await run('1@g.us', '.top', p3);
+  assert.deepEqual(sent.at(-1).mentions.slice(0, 3), [p2, p1, p3]);
+  assert.ok(sent.at(-1).mentions.length <= 5);
+  await run('1@g.us', '.jerarquia', p3);
+  assert.deepEqual(sent.at(-1).mentions.slice(0, 3), [p2, p1, p3]);
+});
+
+test('respaldo privado, restauración validada y borrado de clanes', async () => {
+  const { Readable } = await import('node:stream');
+  const priv = (sender, text, context = {}) => ({ key: { remoteJid: sender, fromMe: false }, message: { extendedTextMessage: { text, contextInfo: context } } });
+  const before = sent.length;
+  await handleMessage(sock, priv('584246666666@s.whatsapp.net', '.respaldo'));
+  assert.equal(sent.length, before);
+  await run('1@g.us', '.respaldo', owner);
+  const docs = sent.slice(before);
+  assert.ok(docs.length >= 5);
+  assert.ok(docs.every(d => d.id === owner && d.mimetype === 'application/json' && d.caption === '『 RESPALDO AKATSUKI 』'));
+  assert.ok(docs.some(d => d.fileName === 'perfiles.json'));
+  assert.ok(docs.every(d => !d.fileName.includes('auth')));
+  const quote = (filename, caption = '『 RESPALDO AKATSUKI 』') => ({ stanzaId: 'original', participant: bot, quotedMessage: { documentMessage: { fileName: filename, caption, url: 'https://example.invalid/file' } } });
+  const restore = (filename, value) => handleMessage(sock, priv(owner, '.restaurar', quote(filename)), async () => Readable.from([Buffer.from(value)]));
+  const person = '584247000000@s.whatsapp.net';
+  const saved = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')));
+  saved[person].clan = 'Uchiha';
+  await restore('perfiles.json', JSON.stringify(saved));
+  assert.match(sent.at(-1).text, /ha sido restaurado/);
+  await restore('clanes.json', JSON.stringify({ Uchiha: { nombre: 'Uchiha' } }));
+  await run('1@g.us', '.eliminarclan Uchiha', target);
+  assert.match(sent.at(-1).text, /No tienes autoridad/);
+  await run('1@g.us', '.eliminarclan Uchiha', owner);
+  assert.match(sent.at(-1).text, /ha sido borrado/);
+  const updated = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')));
+  assert.equal(updated[person].clan, undefined);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'clanes.json'))), {});
+  await restore('perfiles.json', '{"no":"valido"}');
+  assert.match(sent.at(-1).text, /datos actuales permanecen intactos/);
+  await handleMessage(sock, priv(owner, '.restaurar', quote('../auth/creds.json')), async () => Readable.from(['{}']));
+  assert.match(sent.at(-1).text, /Responde a un documento/);
+  await handleMessage(sock, priv(owner, '.restaurar', quote('perfiles.json', 'otro')), async () => Readable.from(['{}']));
+  assert.match(sent.at(-1).text, /Responde a un documento/);
+  await restore('disciplina.json', JSON.stringify({ [person]: { sanciones: 0, meritos: 8 } }));
+  await run('1@g.us', '.historial @usuario', owner, [person]);
+  assert.match(sent.at(-1).text, /Méritos: 8/);
+});
