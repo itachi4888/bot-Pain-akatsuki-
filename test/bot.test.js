@@ -232,6 +232,7 @@ test('rangos, medallas y logros persisten y protegen la autorización', async ()
 test('misiones por grupo, citas, perfiles e historial', async () => {
   const person = '584247000000@s.whatsapp.net';
   const quoted = text => ({ key: { remoteJid: '1@g.us', participant: owner }, message: { extendedTextMessage: { text, contextInfo: { participant: person } } } });
+  await run('1@g.us', '.crearduo Guardia', person);
   await handleMessage(sock, quoted('.mision Vigilar la frontera'));
   await run('1@g.us', '.mision @usuario Otra misión', owner, [person]);
   assert.match(sent.at(-1).text, /ya tiene una misión/);
@@ -254,6 +255,7 @@ test('misiones por grupo, citas, perfiles e historial', async () => {
   assert.match(sent.at(-1).text, /LEYES DE AKATSUKI/);
   await handleParticipants(sock, { id: '1@g.us', action: 'add', participants: [{ id: person }] });
   assert.ok(sent.at(-1).text.endsWith('Escribe .reglas.'));
+  await run('1@g.us', '.salirduo', person);
 });
 
 test('quitarlogro valida permisos, índice y conserva el historial', async () => {
@@ -378,11 +380,13 @@ test('transferencias, tienda, misiones y ticket de perdón', async () => {
   await run('1@g.us', '.rango A @usuario', owner, [ninja]);
   await run('1@g.us', '.buyrango', ninja);
   assert.match(sent.at(-1).text, /hasta el rango A/);
+  await run('1@g.us', '.crearduo Custodia', recipient);
   await run('1@g.us', '.mision @usuario Vigilar', owner, [recipient]);
   await run('1@g.us', '.completarmision @usuario', owner, [recipient]);
   await run('1@g.us', '.completarmision @usuario', owner, [recipient]);
   await run('1@g.us', '.balance', recipient);
   assert.match(sent.at(-1).text, /Ryō: 300/);
+  await run('1@g.us', '.salirduo', recipient);
   for (let i = 0; i < 5; i++) await run('1@g.us', '.sancion @usuario', owner, [ninja]);
   assert.match(sent.at(-1).text, /Ticket de Perdón ha evitado/);
   assert.ok(sent.at(-1).text.endsWith(WARNING));
@@ -514,4 +518,236 @@ test('se reciben mensajes propios recientes sin repetir acciones ni procesar his
   assert.equal(acceptUpsert({ ...own, key: { ...own.key, id: 'old' }, messageTimestamp: Math.floor((now - 300000) / 1000) }, 'append', now), false);
   assert.equal(acceptUpsert({ ...own, key: { ...own.key, id: 'other', fromMe: false } }, 'append', now), false);
   assert.equal(acceptUpsert({ ...own, key: { ...own.key, id: 'missing' }, messageTimestamp: undefined }, 'append', now), false);
+});
+
+test('dúos, alias y restricciones de misión', async () => {
+  const a = '584248800001@s.whatsapp.net', b = '584248800002@s.whatsapp.net', c = '584248800003@s.whatsapp.net';
+  await run('1@g.us', '.mision @usuario Vigilar', owner, [a]);
+  assert.match(sent.at(-1).text, /necesita un dúo o rango A/);
+  await run('1@g.us', '.crear duo Niebla', a);
+  assert.match(sent.at(-1).text, /fundado el dúo Niebla/);
+  await run('1@g.us', '.crearduo niebla', c);
+  assert.match(sent.at(-1).text, /ya existe/);
+  await run('1@g.us', '.entrar duo Niebla', b);
+  await run('1@g.us', '.entrarduo Niebla', c);
+  assert.match(sent.at(-1).text, /está completo/);
+  await run('1@g.us', '.duos', c);
+  assert.deepEqual(sent.at(-1).mentions.filter(j => [a,b].includes(j)), [a,b]);
+  await run('1@g.us', '.mision @usuario Vigilar', owner, [a]);
+  assert.match(sent.at(-1).text, /tu misión es/);
+  await run('1@g.us', '.salir duo', a);
+  await run('1@g.us', '.completarmision @usuario', owner, [a]);
+  assert.match(sent.at(-1).text, /necesita un dúo o rango A/);
+  await run('1@g.us', '.rango A @usuario', owner, [a]);
+  await run('1@g.us', '.completarmision @usuario', owner, [a]);
+  assert.match(sent.at(-1).text, /ha cumplido su misión/);
+  await run('1@g.us', '.salirduo', b);
+  assert.match(sent.at(-1).text, /queda disuelta/);
+});
+
+test('bijuu: probabilidades por rango, límite, tiempo de espera y bono', async () => {
+  const originalRandom = Math.random, originalTime = Date.now;
+  let now = 1800000000000;
+  Date.now = () => now;
+  try {
+    for (const [index, rank] of ['E','D','C','B','A','S','S+'].entries()) {
+      const ninja = `58424881${String(index).padStart(4, '0')}@s.whatsapp.net`;
+      await run('1@g.us', `.rango ${rank} @usuario`, owner, [ninja]);
+      if (index < 4) await run('1@g.us', `.crearduo D${index}`, ninja);
+      Math.random = () => 0;
+      await run('1@g.us', '.invocar bijuu', owner);
+      assert.match(sent.at(-1).text, /Ichibi/);
+      await run('1@g.us', '.invocarbijuu', owner);
+      assert.match(sent.at(-1).text, /Ya existe/);
+      Math.random = () => (index + 1) / 10;
+      await run('1@g.us', '.sellar', ninja);
+      assert.match(sent.at(-1).text, /ha fallado/);
+      await run('1@g.us', '.sellar', ninja);
+      assert.match(sent.at(-1).text, /Espera/);
+      now += 60001;
+      Math.random = () => (index + 1) / 10 - 0.001;
+      await run('1@g.us', '.sellar', ninja);
+      assert.match(sent.at(-1).text, /ha sellado/);
+      if (index < 4) await run('1@g.us', '.salirduo', ninja);
+    }
+    const a = '584248820001@s.whatsapp.net', b = '584248820002@s.whatsapp.net';
+    await run('1@g.us', '.crearduo Alianza', a);
+    await run('1@g.us', '.entrarduo Alianza', b);
+    Math.random = () => 0;
+    await run('1@g.us', '.invocarbijuu', owner);
+    await run('1@g.us', '.sellar', a);
+    assert.match(sent.at(-1).text, /recibe 50 Ryō/);
+    await run('1@g.us', '.cartera', b);
+    assert.match(sent.at(-1).text, /Ryō: 50/);
+  } finally { Math.random = originalRandom; Date.now = originalTime; }
+});
+
+test('duelo y recompensa se cobran una sola vez, y los retos vencen', async () => {
+  const a = '584248830001@s.whatsapp.net', b = '584248830002@s.whatsapp.net';
+  const meta = sock.groupMetadata, random = Math.random, time = Date.now;
+  let now = 1800000000000;
+  Date.now = () => now; Math.random = () => 0;
+  sock.groupMetadata = async () => ({ subject: 'Dominio', participants: [{ id: bot, admin: 'admin' }, { id: owner }, { id: a }, { id: b }] });
+  try {
+    await run('1@g.us', '.diario', a); await run('1@g.us', '.diario', b);
+    await run('1@g.us', '.cazarrecompensas @usuario 200', owner, [b]);
+    await run('1@g.us', '.cazarrecompensas @usuario 50', owner, [b]);
+    await run('1@g.us', '.recompensas', a);
+    assert.match(sent.at(-1).text, /250 Ryō/);
+    await run('1@g.us', '.duelo @usuario 20', a, [b]);
+    await run('1@g.us', '.aceptar', b);
+    assert.match(sent.at(-1).text, /Recompensa cobrada: 250/);
+    await run('1@g.us', '.aceptar', b);
+    assert.match(sent.at(-1).text, /No tienes un desafío/);
+    await run('1@g.us', '.historial', a);
+    assert.match(sent.at(-1).text, /Victoria en duelo/);
+    await run('1@g.us', '.cartera', a);
+    assert.match(sent.at(-1).text, /Ryō: 345/);
+    await run('1@g.us', '.cartera', b);
+    assert.match(sent.at(-1).text, /Ryō: 55/);
+    await run('1@g.us', '.recompensas', a);
+    assert.match(sent.at(-1).text, /No hay recompensas/);
+    await run('1@g.us', '.duelo @usuario 20', a, [b]);
+    now += 120001;
+    await run('1@g.us', '.aceptar', b);
+    assert.match(sent.at(-1).text, /ha expirado/);
+  } finally { sock.groupMetadata = meta; Math.random = random; Date.now = time; }
+});
+
+test('vigilancia elimina invitaciones y sanciona solo a usuarios comunes', async () => {
+  const normal = '584248840001@s.whatsapp.net', admin = '584248840002@s.whatsapp.net';
+  const meta = sock.groupMetadata;
+  sock.groupMetadata = async () => ({ participants: [{ id: bot, admin: 'admin' }, { id: owner }, { id: admin, admin: 'admin' }, { id: normal }] });
+  try {
+    await run('1@g.us', '.vigilancia', owner);
+    await run('1@g.us', '.merito @usuario', owner, [normal]);
+    const before = sent.length;
+    const spam = msg('1@g.us', 'visita https://chat.whatsapp.com/ABCDEFGHIJ', normal);
+    spam.key.id = 'spam1';
+    await handleMessage(sock, spam);
+    assert.equal(sent[before].delete.id, 'spam1');
+    assert.match(sent.at(-1).text, /Sanciones: 1 \| Méritos: 1/);
+    assert.ok(sent.at(-1).text.endsWith(WARNING));
+    const after = sent.length;
+    await run('1@g.us', 'https://whatsapp.com/channel/ABCDEFG', admin);
+    await run('1@g.us', 'https://whatsapp.com/channel/ABCDEFG', owner);
+    await run('1@g.us', 'https://example.com', normal);
+    assert.equal(sent.length, after);
+    const data = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')));
+    assert.ok(data[normal].historial.some(e => e.accion.includes('Vigilancia')));
+    await run('1@g.us', '.historial', normal);
+    assert.match(sent.at(-1).text, /Vigilancia: sanción/);
+    assert.ok(sent.at(-1).text.endsWith(WARNING));
+    await run('1@g.us', '.vigilancia', owner);
+  } finally { sock.groupMetadata = meta; }
+});
+
+test('control remoto privado conserva la lista y sus índices', async () => {
+  const privateMsg = text => ({ key: { remoteJid: owner }, message: { conversation: text } });
+  await handleMessage(sock, privateMsg('.grupos'));
+  assert.match(sent.at(-1).text, /DOMINIOS ACTIVOS/);
+  assert.match(sent.at(-1).text, /Espacios disponibles: 0/);
+  await handleMessage(sock, privateMsg('.apagar 5'));
+  assert.match(sent.at(-1).text, /dominio 5 ha sido apagado/);
+  await handleMessage(sock, privateMsg('.apagar 5'));
+  assert.match(sent.at(-1).text, /no corresponde/);
+  const after = sent.length;
+  await handleMessage(sock, { key: { remoteJid: target }, message: { conversation: '.grupos' } });
+  assert.equal(sent.length, after);
+  await run('5@g.us', '.pain', owner);
+});
+
+test('respaldo y restauración incluyen datos nuevos y validan dúos', async () => {
+  const { Readable } = await import('node:stream');
+  const privateMsg = text => ({ key: { remoteJid: owner }, message: { conversation: text } });
+  const before = sent.length;
+  await handleMessage(sock, privateMsg('.respaldo'));
+  assert.ok(sent.slice(before).some(m => m.fileName === 'juegos.json'));
+  const snapshot = readFileSync(path.join(process.env.DATA_DIR, 'juegos.json'), 'utf8');
+  const quote = { stanzaId: 'copia', participant: bot, quotedMessage: { documentMessage: { fileName: 'juegos.json', caption: '『 RESPALDO AKATSUKI 』', url: 'https://example.invalid' } } };
+  const message = { key: { remoteJid: owner }, message: { extendedTextMessage: { text: '.restaurar', contextInfo: quote } } };
+  await handleMessage(sock, message, async () => Readable.from([Buffer.from(snapshot)]));
+  assert.match(sent.at(-1).text, /restaurado/);
+  const invalid = JSON.parse(snapshot);
+  invalid.duos.Invalido = { miembros: [owner, bot, target] };
+  await handleMessage(sock, message, async () => Readable.from([Buffer.from(JSON.stringify(invalid))]));
+  assert.match(sent.at(-1).text, /datos actuales permanecen intactos/);
+  await run('1@g.us', '.duos', owner);
+  assert.match(sent.at(-1).text, /Alianza/);
+});
+
+test('una transacción económica interrumpida se recupera al iniciar', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { writeFileSync, existsSync } = await import('node:fs');
+  const dir = mkdtempSync(path.join(tmpdir(), 'pain-recovery-'));
+  try {
+    const juegos = { duos: {}, bijuus: {}, duelos: {}, recompensas: {}, intentos: {}, listas: {} };
+    const perfiles = { '1@s.whatsapp.net': { rango: 'A', medallas: [], logros: [], misiones: {}, historial: [], ryo: 800 } };
+    writeFileSync(path.join(dir, '.juegos-transaccion'), JSON.stringify({ perfiles, juegos }));
+    const runChild = spawnSync(process.execPath, ['--input-type=module', '-e', "await import('./index.js')"], { cwd: process.cwd(), env: { ...process.env, NODE_ENV: 'test', DATA_DIR: dir }, encoding: 'utf8' });
+    assert.equal(runChild.status, 0, runChild.stderr);
+    assert.equal(JSON.parse(readFileSync(path.join(dir, 'perfiles.json')))['1@s.whatsapp.net'].ryo, 800);
+    assert.equal(existsSync(path.join(dir, '.juegos-transaccion')), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('vigilancia y permisos resuelven identidades LID con metadatos del grupo', async () => {
+  const original = sock.groupMetadata;
+  const ownerLid = '10001@lid', assignedLid = '10002@lid', unknownLid = '10003@lid';
+  sock.groupMetadata = async () => ({ participants: [
+    { id: bot, admin: 'admin' }, { id: ownerLid, phoneNumber: owner },
+    { id: assignedLid, phoneNumber: target }, { id: unknownLid }
+  ] });
+  try {
+    const fromLid = (lid, text) => ({ key: { remoteJid: '1@g.us', participant: lid, id: `msg-${lid}-${text}` }, message: { conversation: text } });
+    await handleMessage(sock, fromLid(ownerLid, '.pain'));
+    assert.match(sent.at(-1).text, /abandona/);
+    await handleMessage(sock, fromLid(ownerLid, '.pain'));
+    assert.match(sent.at(-1).text, /conocerá el dolor/);
+    await handleMessage(sock, fromLid(assignedLid, '.vigilancia'));
+    assert.match(sent.at(-1).text, /Vigilaré/);
+    const before = sent.length;
+    await handleMessage(sock, fromLid(ownerLid, 'https://chat.whatsapp.com/AAAA'));
+    await handleMessage(sock, fromLid(assignedLid, 'https://chat.whatsapp.com/BBBB'));
+    await handleMessage(sock, fromLid(unknownLid, 'https://chat.whatsapp.com/CCCC'));
+    assert.equal(sent.length, before);
+    const data = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'disciplina.json')));
+    assert.equal(data[unknownLid], undefined);
+    await handleMessage(sock, fromLid(assignedLid, '.vigilancia'));
+    assert.match(sent.at(-1).text, /terminado/);
+  } finally { sock.groupMetadata = original; }
+});
+
+test('se recuperan transacciones pendientes de tickets y clanes', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { writeFileSync, existsSync } = await import('node:fs');
+  for (const [name, state] of [
+    ['disciplina', { '1@s.whatsapp.net': { sanciones: 4, meritos: 0 } }],
+    ['clanes', { Senju: { nombre: 'Senju' } }]
+  ]) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'pain-recovery-'));
+    try {
+      const profiles = { '1@s.whatsapp.net': { rango: 'E', medallas: [], logros: [], misiones: {}, historial: [], ticketsPerdon: 0 } };
+      writeFileSync(path.join(dir, '.juegos-transaccion'), JSON.stringify({ perfiles: profiles, [name]: state }));
+      const child = spawnSync(process.execPath, ['--input-type=module', '-e', "await import('./index.js')"], { cwd: process.cwd(), env: { ...process.env, NODE_ENV: 'test', DATA_DIR: dir }, encoding: 'utf8' });
+      assert.equal(child.status, 0, child.stderr);
+      assert.deepEqual(JSON.parse(readFileSync(path.join(dir, `${name}.json`))), state);
+      assert.equal(JSON.parse(readFileSync(path.join(dir, 'perfiles.json')))['1@s.whatsapp.net'].ticketsPerdon, 0);
+      assert.equal(existsSync(path.join(dir, '.juegos-transaccion')), false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('un LID no permite desafiar al bot ni evadir la identidad de la recompensa', async () => {
+  const original = sock.groupMetadata;
+  const botLid = '19999@lid', userLid = '19998@lid', person = '584248890001@s.whatsapp.net';
+  sock.groupMetadata = async () => ({ participants: [{ id: botLid, phoneNumber: bot, admin: 'admin' }, { id: owner }, { id: userLid, phoneNumber: person }] });
+  try {
+    await run('1@g.us', '.duelo @usuario 10', person, [botLid]);
+    assert.match(sent.at(-1).text, /ni desafiar al bot/);
+    await run('1@g.us', '.cazarrecompensas @usuario 10', owner, [userLid]);
+    await run('1@g.us', '.recompensas', person);
+    assert.ok(sent.at(-1).mentions.includes(person));
+    assert.ok(!sent.at(-1).mentions.includes(userLid));
+  } finally { sock.groupMetadata = original; }
 });
