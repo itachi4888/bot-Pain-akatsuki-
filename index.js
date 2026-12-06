@@ -1,6 +1,6 @@
 import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion, jidNormalizedUser, useMultiFileAuthState, downloadMediaMessage } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 
@@ -23,6 +23,19 @@ if (!/^\d{8,15}$/.test(BOT_NUMBER) || !/^\d{8,15}$/.test(OWNER_NUMBER)) throw ne
 mkdirSync(DATA_DIR, { recursive: true });
 mkdirSync(AUTH_DIR, { recursive: true });
 
+// Recupera transacciones interrumpidas antes de cargar la memoria.
+const JOURNAL = path.join(DATA_DIR, '.juegos-transaccion');
+function atomicJson(name, value) {
+  const file = path.join(DATA_DIR, `${name}.json`);
+  writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
+  renameSync(`${file}.tmp`, file);
+}
+if (existsSync(JOURNAL)) {
+  const pending = JSON.parse(readFileSync(JOURNAL, 'utf8'));
+  if (!pending || typeof pending !== 'object' || Array.isArray(pending) || Object.keys(pending).length < 2 || Object.keys(pending).some(name => !['perfiles', 'juegos', 'disciplina', 'clanes'].includes(name)) || Object.values(pending).some(value => !value || typeof value !== 'object' || Array.isArray(value))) throw new Error('Transacción pendiente inválida.');
+  for (const [name, value] of Object.entries(pending)) atomicJson(name, value);
+  unlinkSync(JOURNAL);
+}
 function load(name) {
   const file = path.join(DATA_DIR, `${name}.json`);
   if (!existsSync(file)) writeFileSync(file, '{}\n', { mode: 0o600 });
@@ -35,14 +48,19 @@ const members = load('miembros');
 const discipline = load('disciplina');
 const profiles = load('perfiles');
 const clans = load('clanes');
+const games = load('juegos');
+for (const key of ['duos', 'bijuus', 'duelos', 'recompensas', 'intentos', 'listas']) games[key] ??= {};
+save('juegos', games);
 const RANKS = ['E', 'D', 'C', 'B', 'A', 'S', 'S+'];
 const AUDIT_NOTICE = 'Todo miembro en Rango S+ con más de 3 a 4 meses de antigüedad en el bot será auditado para evaluar su ascenso a Administrador.';
-function save(name, data) {
-  const file = path.join(DATA_DIR, `${name}.json`);
-  const temp = `${file}.tmp`;
-  writeFileSync(temp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
-  renameSync(temp, file);
+function save(name, data) { atomicJson(name, data); }
+function saveTransaction(data) {
+  writeFileSync(`${JOURNAL}.tmp`, JSON.stringify(data), { mode: 0o600 });
+  renameSync(`${JOURNAL}.tmp`, JOURNAL);
+  for (const [name, value] of Object.entries(data)) save(name, value);
+  unlinkSync(JOURNAL);
 }
+function saveGameTransaction() { saveTransaction({ perfiles: profiles, juegos: games }); }
 // Conserva la asignación existente al renombrar el puesto.
 if (members.Tobi && !members.Obito) {
   members.Obito = members.Tobi;
@@ -57,7 +75,7 @@ const botJid = `${BOT_NUMBER}@s.whatsapp.net`;
 // Serializar eventos evita carreras en el límite de grupos y los contadores.
 let queue = Promise.resolve();
 function enqueue(task) {
-  queue = queue.then(task).catch(err => console.error('Error al procesar un evento:', err.message));
+  queue = queue.then(task).catch(err => { console.error('Error al procesar un evento:', err.message); if (existsSync(JOURNAL)) process.exit(1); });
 }
 async function canonical(sock, jid) {
   jid = norm(jid);
@@ -116,6 +134,14 @@ const menu = `╔══『 AKATSUKI 』══
 | *Clanes*
 | .clanes / .clan [nombre] — consultar clanes
 | .unirmeclan [nombre] / .salirclan — cambiar pertenencia
+| *Dúos y combate*
+| .crearduo / .crear duo [nombre] — fundar dúo
+| .entrarduo / .entrar duo [nombre] — unirse
+| .salirduo / .salir duo — abandonar
+| .duos — consultar dúos
+| .sellar — intentar capturar el Bijuu
+| .duelo @usuario [cantidad] / .aceptar — combatir
+| .recompensas — consultar el mercado negro
 | *Misiones e Información*
 | .misiones — misiones activas
 | .reglas — leyes de Akatsuki
@@ -139,6 +165,8 @@ const menu = `╔══『 AKATSUKI 』══
 | .mision @usuario [descripción] / .completarmision @usuario
 | .asignar [personaje] @usuario / .quitar [personaje]
 | .bienvenida — controlar entradas y salidas
+| .vigilancia — controlar antienlaces
+| .cazarrecompensas @usuario [cantidad] — fijar recompensa
 | .empezar reunion / .terminar reunion
 | .convocacion — convocar al grupo
 | .expulsar / .kick / .expulsar de akatsuki @usuario
@@ -146,6 +174,8 @@ const menu = `╔══『 AKATSUKI 』══
 | .sancion / .merito / .quitar sancion @usuario
 | *Solo el Dueño o el bot*
 | .pain — activar o desactivar el grupo
+| .invocarbijuu / .invocar bijuu — invocar una bestia
+| .grupos / .apagar [número] — control remoto
 | .crearclan / .eliminarclan [nombre] — administrar clanes (Dueño o bot)
 | .respaldo / .restaurar — copia de datos (Dueño o bot)
 ╚══════════════`;
@@ -176,15 +206,26 @@ function characterInfo(name) {
 async function send(sock, group, text, mentions = []) { await sock.sendMessage(group, { text, mentions }); }
 async function groupInfo(sock, group) { return sock.groupMetadata(group); }
 async function participantIdentity(sock, p) { return canonical(sock, p.phoneNumber || p.id); }
-async function senderIsGroupAdmin(sock, group, sender, alternate) {
-  const metadata = await groupInfo(sock, group);
+async function findGroupParticipant(sock, metadata, ...jids) {
   for (const p of metadata.participants) {
-    if (p.admin !== 'admin' && p.admin !== 'superadmin') continue;
     for (const id of [p.id, p.lid, p.phoneNumber]) {
-      if (await same(sock, id, sender) || await same(sock, id, alternate)) return true;
+      for (const jid of jids) if (await same(sock, id, jid)) return p;
     }
   }
-  return false;
+  return null;
+}
+async function resolveGroupSender(sock, group, jid, alternate) {
+  const identity = await canonical(sock, jid);
+  if (!identity.endsWith('@lid')) return identity;
+  try {
+    const participant = await findGroupParticipant(sock, await groupInfo(sock, group), jid, alternate);
+    if (participant?.phoneNumber) return await canonical(sock, participant.phoneNumber);
+  } catch { /* Si no hay una correspondencia fiable se conserva el LID. */ }
+  return identity;
+}
+async function senderIsGroupAdmin(sock, group, sender, alternate) {
+  const p = await findGroupParticipant(sock, await groupInfo(sock, group), sender, alternate);
+  return !!p && (p.admin === 'admin' || p.admin === 'superadmin' || await isAuthorized(sock, p.phoneNumber) || await isAuthorized(sock, p.id) || await isAuthorized(sock, p.lid));
 }
 async function botIsAdmin(sock, metadata) {
   for (const p of metadata.participants) {
@@ -267,15 +308,24 @@ const RULES = `『 LEYES DE AKATSUKI 』
 ◈ ${AUDIT_NOTICE}`;
 const BACKUP_MARKER = '『 RESPALDO AKATSUKI 』';
 const MAX_RESTORE_BYTES = 10 * 1024 * 1024;
-const stateFiles = { grupos: groups, miembros: members, disciplina: discipline, perfiles: profiles, clanes: clans };
+const stateFiles = { grupos: groups, miembros: members, disciplina: discipline, perfiles: profiles, clanes: clans, juegos: games };
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 function validState(name, data) {
   if (!isObject(data) || Object.keys(data).some(key => ['__proto__', 'constructor', 'prototype'].includes(key))) return false;
   const values = Object.values(data);
-  if (name === 'grupos') return values.every(g => isObject(g) && (g.active === undefined || typeof g.active === 'boolean') && (g.welcome === undefined || typeof g.welcome === 'boolean')) && values.filter(g => g.active).length <= 5;
+  if (name === 'grupos') return values.every(g => isObject(g) && (g.active === undefined || typeof g.active === 'boolean') && (g.welcome === undefined || typeof g.welcome === 'boolean') && (g.vigilancia === undefined || typeof g.vigilancia === 'boolean')) && values.filter(g => g.active).length <= 5;
   if (name === 'miembros') return Object.entries(data).every(([role, jid]) => ROLES.includes(role) && typeof jid === 'string' && /@(s\.whatsapp\.net|lid)$/.test(jid));
   if (name === 'disciplina') return values.every(v => isObject(v) && Number.isSafeInteger(v.sanciones) && v.sanciones >= 0 && v.sanciones <= 5 && Number.isSafeInteger(v.meritos) && v.meritos >= 0);
-  if (name === 'perfiles') return values.every(p => isObject(p) && RANKS.includes(p.rango) && Array.isArray(p.medallas) && p.medallas.every(x => isObject(x) && typeof x.nombre === 'string' && typeof x.fecha === 'string') && Array.isArray(p.logros) && p.logros.every(x => isObject(x) && typeof x.descripcion === 'string' && typeof x.fecha === 'string') && Array.isArray(p.historial) && isObject(p.misiones) && Object.values(p.misiones).every(m => isObject(m) && typeof m.descripcion === 'string') && ['ryo', 'ticketsPerdon'].every(k => p[k] === undefined || (Number.isSafeInteger(p[k]) && p[k] >= 0)) && (p.titulo === undefined || (typeof p.titulo === 'string' && Array.from(p.titulo).length <= 25)) && (p.fechaIngreso === undefined || (typeof p.fechaIngreso === 'string' && Number.isFinite(Date.parse(p.fechaIngreso)))) && ['ultimoDiario', 'ultimoTrabajo'].every(k => p[k] == null || (Number.isSafeInteger(p[k]) && p[k] >= 0)));
+  if (name === 'perfiles') return values.every(p => isObject(p) && RANKS.includes(p.rango) && Array.isArray(p.medallas) && p.medallas.every(x => isObject(x) && typeof x.nombre === 'string' && typeof x.fecha === 'string') && Array.isArray(p.logros) && p.logros.every(x => isObject(x) && typeof x.descripcion === 'string' && typeof x.fecha === 'string') && Array.isArray(p.historial) && p.historial.every(h => isObject(h) && typeof h.accion === 'string' && typeof h.fecha === 'string') && isObject(p.misiones) && Object.values(p.misiones).every(m => isObject(m) && typeof m.descripcion === 'string') && ['ryo', 'ticketsPerdon'].every(k => p[k] === undefined || (Number.isSafeInteger(p[k]) && p[k] >= 0)) && (p.titulo === undefined || (typeof p.titulo === 'string' && Array.from(p.titulo).length <= 25)) && (p.fechaIngreso === undefined || (typeof p.fechaIngreso === 'string' && Number.isFinite(Date.parse(p.fechaIngreso)))) && ['ultimoDiario', 'ultimoTrabajo'].every(k => p[k] == null || (Number.isSafeInteger(p[k]) && p[k] >= 0)));
+  if (name === 'juegos') {
+    const keys = ['duos', 'bijuus', 'duelos', 'recompensas', 'intentos', 'listas'];
+    if (!keys.every(k => isObject(data[k]))) return false;
+    const names = Object.keys(data.duos);
+    if (new Set(names.map(n => n.toLocaleLowerCase())).size !== names.length || names.some(n => ['__proto__', 'constructor', 'prototype'].includes(n.toLowerCase()))) return false;
+    const duos = Object.values(data.duos);
+    const all = duos.flatMap(d => Array.isArray(d?.miembros) ? d.miembros : []);
+    return duos.every(d => isObject(d) && Array.isArray(d.miembros) && d.miembros.length >= 1 && d.miembros.length <= 2 && d.miembros.every(j => typeof j === 'string')) && new Set(all).size === all.length && Object.values(data.bijuus).every(b => isObject(b) && Number.isInteger(b.colas) && b.colas >= 1 && b.colas <= 9 && typeof b.nombre === 'string' && Number.isSafeInteger(b.recompensa) && b.recompensa > 0) && Object.values(data.recompensas).every(g => isObject(g) && Object.values(g).every(n => Number.isSafeInteger(n) && n > 0)) && Object.values(data.duelos).every(g => isObject(g) && Object.values(g).every(d => isObject(d) && typeof d.retador === 'string' && Number.isSafeInteger(d.apuesta) && d.apuesta > 0 && Number.isSafeInteger(d.vence))) && Object.values(data.intentos).every(g => isObject(g) && Object.values(g).every(n => Number.isSafeInteger(n) && n >= 0)) && Object.values(data.listas).every(x => Array.isArray(x) && x.every(j => typeof j === 'string'));
+  }
   if (name === 'clanes') {
     const names = Object.keys(data);
     return names.length <= 3 && new Set(names.map(clan => clan.toLocaleLowerCase())).size === names.length && values.every(isObject);
@@ -325,29 +375,105 @@ async function handleBackup(sock, msg, command, sender, context, download) {
     await send(sock, privateJid, `El archivo ${doc.fileName} ha sido restaurado. Mi voluntad sigue intacta.`);
   } catch { await send(sock, privateJid, 'No pude restaurar el archivo. Los datos actuales permanecen intactos.'); }
 }
+const BIJUUS = ['Ichibi — Shukaku', 'Nibi — Matatabi', 'Sanbi — Isobu', 'Yonbi — Son Gokū', 'Gobi — Kokuō', 'Rokubi — Saiken', 'Nanabi — Chōmei', 'Hachibi — Gyūki', 'Kyūbi — Kurama'];
+async function duoOf(sock, jid) {
+  for (const [name, duo] of Object.entries(games.duos)) for (const member of duo.miembros) if (await same(sock, member, jid)) return { name, duo };
+  return null;
+}
+async function eligible(sock, jid) { return RANKS.indexOf(profileOf(jid).rango) >= RANKS.indexOf('A') || !!await duoOf(sock, jid); }
+async function groupHasMember(sock, metadata, jid) {
+  for (const p of metadata.participants) for (const id of [p.id, p.lid, p.phoneNumber]) if (await same(sock, id, jid)) return true;
+  return false;
+}
+function positiveAmount(value) { return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0; }
+async function applySanction(sock, group, target, prefix = '', forced = false) {
+  const record = discipline[target] || { sanciones: 0, meritos: 0 };
+  if (!forced && record.meritos > 0) record.meritos--; else record.sanciones = Math.min(5, record.sanciones + 1);
+  discipline[target] = record;
+  let outcome = '';
+  if (record.sanciones >= 5) {
+    const p = ensureProfile(target);
+    if (p.ticketsPerdon > 0) {
+      p.ticketsPerdon--; record.sanciones = 4; profiles[target] = p; saveTransaction({ perfiles: profiles, disciplina: discipline });
+      outcome = '\nUn Ticket de Perdón ha evitado su ejecución. Su cuenta queda en 4/5.';
+    } else {
+      save('disciplina', discipline);
+      if (await isLeader(sock, target)) outcome = '\nEl Líder y el bot están protegidos de la expulsión.';
+      else {
+      try {
+        const metadata = await groupInfo(sock, group);
+        if (!await botIsAdmin(sock, metadata)) throw new Error('sin autoridad');
+        const removalTarget = await safeRemovalTarget(sock, metadata, target);
+        if (!removalTarget) throw new Error('identidad no verificable');
+        await removeParticipant(sock, group, removalTarget);
+        record.sanciones = 0; save('disciplina', discipline);
+        outcome = '\nHa sido expulsado por deslealtad. Su contador de sanciones vuelve a cero.';
+      } catch { outcome = '\nLa expulsión no pudo ejecutarse. La sanción permanece registrada.'; }
+      }
+    }
+  } else save('disciplina', discipline);
+  await send(sock, group, `${prefix}${tag(target)} | Sanciones: ${record.sanciones} | Méritos: ${record.meritos}.${outcome}\n${WARNING}`, [target]);
+}
+const INVITE_LINK = /(?<![\p{L}\p{N}._-])(?:https?:\/\/)?(?:chat\.whatsapp\.com\/[a-z0-9]+|(?:www\.)?whatsapp\.com\/channel\/[a-z0-9]+)/iu;
+async function watchMessage(sock, msg, text) {
+  const group = msg.key.remoteJid;
+  if (!groups[group]?.vigilancia || (!INVITE_LINK.test(text) && !contentOf(msg.message).groupInviteMessage) || msg.key.fromMe) return false;
+  const raw = msg.key.participantAlt || msg.key.participant;
+  if (!raw || await isAuthorized(sock, raw) || await isAuthorized(sock, msg.key.participant)) return false;
+  let metadata, participant, target;
+  try {
+    metadata = await groupInfo(sock, group);
+    participant = await findGroupParticipant(sock, metadata, raw, msg.key.participant);
+    if (!participant) return false;
+    if (participant.admin === 'admin' || participant.admin === 'superadmin') return false;
+    for (const jid of [participant.id, participant.lid, participant.phoneNumber]) if (await isAuthorized(sock, jid)) return false;
+    target = await participantIdentity(sock, participant);
+    // Sin un número verificable, el remitente podría ser el Dueño o un miembro asignado.
+    if (!target.endsWith('@s.whatsapp.net')) return false;
+  } catch { console.error('No se pudo verificar la autoridad para la vigilancia.'); return false; }
+  let deleted = false;
+  if (await botIsAdmin(sock, metadata)) {
+    try { await sock.sendMessage(group, { delete: msg.key }); deleted = true; } catch { /* WhatsApp rechazó la eliminación. */ }
+  }
+  const prefix = deleted ? 'La difusión de invitaciones ajenas quebranta nuestra voluntad.\n' : 'No pude borrar la invitación; la vigilancia ha registrado la falta.\n';
+  const profile = ensureProfile(target);
+  addHistory(profile, `Vigilancia: sanción por invitación externa en ${group}`); storeProfile(target, profile);
+  await applySanction(sock, group, target, prefix, true);
+  return true;
+}
 async function handleMessage(sock, msg, download = downloadMediaMessage) {
   const group = msg.key.remoteJid;
   const isGroup = group?.endsWith('@g.us');
   const isPrivate = group?.endsWith('@s.whatsapp.net') || group?.endsWith('@lid');
   if ((!isGroup && !isPrivate) || !msg.message) return;
-  if (isGroup && groups[group]?.active) {
-    const author = msg.key.fromMe ? (sock.user?.id || `${BOT_NUMBER}@s.whatsapp.net`) : (msg.key.participantAlt || msg.key.participant);
-    if (author) ensureProfile(await canonical(sock, author));
+  const rawSender = msg.key.fromMe ? (sock.user?.id || botJid) : (isGroup ? (msg.key.participantAlt || msg.key.participant) : (msg.key.remoteJidAlt || group));
+  let resolvedSender = rawSender ? norm(rawSender) : '';
+  if (isGroup && resolvedSender && (groups[group]?.active || extract(msg.message).text.startsWith('.'))) {
+    resolvedSender = await resolveGroupSender(sock, group, resolvedSender, msg.key.participant);
   }
+  if (isGroup && groups[group]?.active && resolvedSender) ensureProfile(resolvedSender);
   const { text, context } = extract(msg.message);
+  if (isGroup && groups[group]?.active && await watchMessage(sock, msg, text)) return;
   if (!text.startsWith('.')) return;
   const initial = text.match(/^\.([\p{L}]+)/u);
   if (!initial) return;
-  const registered = new Set(['pain', 'menu', 'equipo', 'presentacion', 'presentar', 'akatsuki', 'info', 'llegue', 'me', 'rw', 'bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'profile', 'perfil', 'mision', 'misiones', 'completarmision', 'historial', 'reglas', 'quitarlogro', 'crearclan', 'eliminarclan', 'clanes', 'clan', 'unirmeclan', 'salirclan', 'top', 'jerarquia', 'respaldo', 'restaurar', 'diario', 'trabajar', 'patrullar', 'cartera', 'balance', 'donar', 'tienda', 'buyperdon', 'buytitulo', 'buyrango']);
+  const registered = new Set(['pain', 'menu', 'equipo', 'presentacion', 'presentar', 'akatsuki', 'info', 'llegue', 'me', 'rw', 'bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'profile', 'perfil', 'mision', 'misiones', 'completarmision', 'historial', 'reglas', 'quitarlogro', 'crearclan', 'eliminarclan', 'clanes', 'clan', 'unirmeclan', 'salirclan', 'top', 'jerarquia', 'respaldo', 'restaurar', 'diario', 'trabajar', 'patrullar', 'cartera', 'balance', 'donar', 'tienda', 'buyperdon', 'buytitulo', 'buyrango', 'crearduo', 'crear', 'entrarduo', 'entrar', 'salirduo', 'salir', 'duos', 'invocarbijuu', 'invocar', 'sellar', 'duelo', 'aceptar', 'cazarrecompensas', 'recompensas', 'vigilancia', 'grupos', 'apagar']);
   if (!registered.has(initial[1].toLowerCase())) {
     if (groups[group]?.active) await send(sock, group, 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.');
     return;
   }
   const match = text.trim().match(/^\.([\p{L}]+)(?:\s+([\s\S]*))?$/u);
   if (!match) return;
-  const command = match[1].toLowerCase();
-  const args = (match[2] || '').trim();
-  const sender = msg.key.fromMe ? norm(sock.user?.id || `${BOT_NUMBER}@s.whatsapp.net`) : norm(isGroup ? (msg.key.participantAlt || msg.key.participant) : (msg.key.remoteJidAlt || group));
+  let command = match[1].toLowerCase();
+  let args = (match[2] || '').trim();
+  const aliases = { crear: ['duo', 'crearduo'], entrar: ['duo', 'entrarduo'], salir: ['duo', 'salirduo'], invocar: ['bijuu', 'invocarbijuu'] };
+  if (aliases[command]) {
+    const [word, normalized] = aliases[command];
+    const aliasMatch = args.match(new RegExp(`^${word}(?:\\s+([\\s\\S]*))?$`, 'i'));
+    if (!aliasMatch) { if (groups[group]?.active) await send(sock, group, 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.'); return; }
+    command = normalized; args = (aliasMatch[1] || '').trim();
+  }
+  const sender = resolvedSender;
   if (!sender) return;
   const owner = await isOwner(sock, sender) || await isOwner(sock, msg.key.participant);
   const bot = msg.key.fromMe || await isBot(sock, sender) || await isBot(sock, msg.key.participant);
@@ -356,6 +482,31 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     if (!leader) return;
     if (isGroup && !groups[group]?.active) return;
     return handleBackup(sock, msg, command, sender, context, download);
+  }
+  if (command === 'grupos' || command === 'apagar') {
+    if (!leader) return;
+    const destination = group;
+    const requester = await canonical(sock, sender);
+    if (command === 'grupos' && !args) {
+      const active = Object.keys(groups).filter(id => groups[id]?.active).sort();
+      games.listas[requester] = active; save('juegos', games);
+      const lines = [];
+      for (let i = 0; i < active.length; i++) {
+        let title = active[i];
+        try { title = (await groupInfo(sock, active[i])).subject || title; } catch { /* El identificador sigue siendo utilizable. */ }
+        lines.push(`◈ ${i + 1}. ${title}`);
+      }
+      return send(sock, destination, `『 DOMINIOS ACTIVOS 』\n${lines.length ? lines.join('\n') : 'Ninguno.'}\n◈ Espacios disponibles: ${Math.max(0, 5 - active.length)}.`);
+    }
+    if (command === 'apagar') {
+      const list = games.listas[requester] || [];
+      const index = /^[1-9]\d*$/.test(args) ? Number(args) - 1 : -1;
+      const selected = list[index];
+      if (!selected || !groups[selected]?.active) return send(sock, destination, 'Esa posición no corresponde a un dominio activo. Consulta .grupos.');
+      groups[selected].active = false; save('grupos', groups);
+      return send(sock, destination, `El dominio ${index + 1} ha sido apagado.`);
+    }
+    return;
   }
   if (!isGroup) return;
   if (command === 'pain' && !args) {
@@ -390,6 +541,115 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
   if (command === 'me' && /^retiro$/i.test(args)) return send(sock, group, `『 RETIRADA 』 — ${tag(mention)} se retira de este lugar. Recuerda el dolor que nos une hasta tu regreso.`, [mention]);
   if (command === 'rw') return send(sock, group, `¿Crees que en nuestra organización estoy para lanzarte chicas kawaii aleatorias? Te equivocas, ${tag(mention)}. Yo soy el líder de Akatsuki; mantente a la altura de nuestros ideales y filosofía.`, [mention]);
   if (command === 'reglas' && !args) return send(sock, group, RULES);
+  if (command === 'duos' && !args) {
+    const entries = Object.entries(games.duos);
+    if (!entries.length) return send(sock, group, '『 DÚOS 』\nNo existen alianzas registradas.');
+    const mentions = [...new Set(entries.flatMap(([, duo]) => duo.miembros))];
+    return send(sock, group, `『 DÚOS 』\n${entries.map(([name, duo]) => `◈ ${name} — ${duo.miembros.map(tag).join(' / ')}`).join('\n')}`, mentions);
+  }
+  if (command === 'crearduo') {
+    const name = args.replace(/\s+/g, ' ').trim();
+    if (!/^[\p{L}\p{N}][\p{L}\p{N} -]{1,29}$/u.test(name) || ['constructor', 'prototype', '__proto__'].includes(name.toLowerCase())) return send(sock, group, 'Indica un nombre de dúo válido de 2 a 30 caracteres.');
+    if (await duoOf(sock, senderId)) return send(sock, group, 'Ya perteneces a un dúo.');
+    if (Object.keys(games.duos).some(n => n.toLocaleLowerCase() === name.toLocaleLowerCase())) return send(sock, group, 'Ese dúo ya existe.');
+    games.duos[name] = { miembros: [senderId] }; save('juegos', games);
+    return send(sock, group, `${tag(senderId)} ha fundado el dúo ${name}. La voluntad comienza con un paso.`, [senderId]);
+  }
+  if (command === 'entrarduo') {
+    if (await duoOf(sock, senderId)) return send(sock, group, 'Ya perteneces a un dúo.');
+    const name = Object.keys(games.duos).find(n => n.toLocaleLowerCase() === args.replace(/\s+/g, ' ').trim().toLocaleLowerCase());
+    if (!name) return send(sock, group, 'Ese dúo no existe.');
+    const duo = games.duos[name];
+    if (duo.miembros.length >= 2) return send(sock, group, 'Ese dúo ya está completo.');
+    duo.miembros.push(senderId); save('juegos', games);
+    return send(sock, group, `${tag(senderId)} se ha unido al dúo ${name}.`, [senderId]);
+  }
+  if (command === 'salirduo' && !args) {
+    const entry = await duoOf(sock, senderId);
+    if (!entry) return send(sock, group, 'No perteneces a ningún dúo.');
+    const remaining = [];
+    for (const member of entry.duo.miembros) if (!await same(sock, member, senderId)) remaining.push(member);
+    if (remaining.length) entry.duo.miembros = remaining; else delete games.duos[entry.name];
+    save('juegos', games);
+    return send(sock, group, `${tag(senderId)} ha abandonado el dúo ${entry.name}.${remaining.length ? '' : ' La alianza queda disuelta.'}`, [senderId]);
+  }
+  if (command === 'invocarbijuu' && !args) {
+    if (!leader) return send(sock, group, 'No tienes autoridad para invocar una bestia.');
+    if (games.bijuus[group]) return send(sock, group, 'Ya existe una bestia activa en este dominio.');
+    const colas = Math.floor(Math.random() * 9) + 1;
+    games.bijuus[group] = { colas, nombre: BIJUUS[colas - 1], recompensa: colas * 200 }; save('juegos', games);
+    return send(sock, group, `『 BIJUU 』\n◈ ${BIJUUS[colas - 1]} — ${colas} cola(s).\n◈ Peligro: ${colas}/9.\n◈ Recompensa: ${colas * 200} Ryō.\nAcercaos solo si aceptáis el dolor.`);
+  }
+  if (command === 'sellar' && !args) {
+    const bijuu = games.bijuus[group];
+    if (!bijuu) return send(sock, group, 'No hay ninguna bestia activa en este dominio.');
+    if (!await eligible(sock, senderId)) return send(sock, group, 'Necesitas un dúo o rango A para enfrentarte a una bestia.');
+    const now = Date.now();
+    const last = games.intentos[group]?.[senderId];
+    if (last !== undefined && now - last < 60000) return send(sock, group, `Reúne tu chakra. Espera ${timeRemaining(60000 - (now - last))}.`);
+    games.intentos[group] ??= {}; games.intentos[group][senderId] = now;
+    const p = ensureProfile(senderId);
+    const probability = (RANKS.indexOf(p.rango) + 1) / 10;
+    if (Math.random() >= probability) { save('juegos', games); return send(sock, group, `${tag(senderId)}, tu sello ha fallado. Conoce el peso de la bestia.`, [senderId]); }
+    const duo = await duoOf(sock, senderId);
+    let partner = '';
+    if (duo) for (const member of duo.duo.miembros) if (!await same(sock, member, senderId)) { partner = await canonical(sock, member); break; }
+    const other = partner ? ensureProfile(partner) : null;
+    const bonus = Math.floor(bijuu.recompensa / 4);
+    if (!canAdd(p.ryo, bijuu.recompensa) || (other && !canAdd(other.ryo, bonus))) { save('juegos', games); return send(sock, group, 'La recompensa supera el límite permitido; la bestia permanece libre.'); }
+    p.ryo += bijuu.recompensa; addHistory(p, `Selló ${bijuu.nombre} en ${group}: ${bijuu.recompensa} Ryō`);
+    if (other) { other.ryo += bonus; addHistory(other, `Apoyo en el sello de ${bijuu.nombre}: ${bonus} Ryō`); }
+    delete games.bijuus[group]; saveGameTransaction();
+    return send(sock, group, `${tag(senderId)} ha sellado ${bijuu.nombre} y recibe ${bijuu.recompensa} Ryō.${partner ? `\n${tag(partner)} recibe ${bonus} Ryō por su alianza.` : ''}`, partner ? [senderId, partner] : [senderId]);
+  }
+  if (command === 'duelo') {
+    let target = await targetOf(sock, context);
+    const amount = positiveAmount(argumentAfterMention(args, context));
+    if (!target || !amount) return send(sock, group, 'Menciona o cita al rival e indica una apuesta entera positiva.');
+    if (await same(sock, senderId, target) || await isBot(sock, target)) return send(sock, group, 'No puedes desafiarte a ti mismo ni desafiar al bot.');
+    let metadata;
+    try { metadata = await groupInfo(sock, group); } catch { return send(sock, group, 'No puedo verificar la presencia del rival.'); }
+    const participant = await findGroupParticipant(sock, metadata, target);
+    if (!participant) return send(sock, group, 'El rival no pertenece a este dominio.');
+    target = await participantIdentity(sock, participant);
+    if (!target.endsWith('@s.whatsapp.net')) return send(sock, group, 'No puedo verificar la identidad del rival.');
+    if (await same(sock, senderId, target) || await isBot(sock, target)) return send(sock, group, 'No puedes desafiarte a ti mismo ni desafiar al bot.');
+    const a = ensureProfile(senderId), b = ensureProfile(target);
+    if (a.ryo < amount || b.ryo < amount) return send(sock, group, 'Ambos combatientes necesitan Ryō suficiente para la apuesta.');
+    games.duelos[group] ??= {};
+    const current = games.duelos[group][target];
+    if (current && current.vence > Date.now()) return send(sock, group, 'Ese ninja ya tiene un desafío pendiente.');
+    games.duelos[group][target] = { retador: senderId, apuesta: amount, vence: Date.now() + 120000 }; save('juegos', games);
+    return send(sock, group, `${tag(senderId)} desafía a ${tag(target)} por ${amount} Ryō. El desafío expira en dos minutos. Responde con .aceptar.`, [senderId, target]);
+  }
+  if (command === 'aceptar' && !args) {
+    const pending = games.duelos[group]?.[senderId];
+    if (!pending) return send(sock, group, 'No tienes un desafío pendiente en este dominio.');
+    if (Date.now() >= pending.vence) { delete games.duelos[group][senderId]; save('juegos', games); return send(sock, group, 'El desafío ha expirado.'); }
+    let metadata;
+    try { metadata = await groupInfo(sock, group); } catch { return send(sock, group, 'No puedo verificar a los combatientes.'); }
+    if (!await groupHasMember(sock, metadata, senderId) || !await groupHasMember(sock, metadata, pending.retador)) { delete games.duelos[group][senderId]; save('juegos', games); return send(sock, group, 'Un combatiente ya no pertenece a este dominio.'); }
+    const a = ensureProfile(pending.retador), b = ensureProfile(senderId), amount = pending.apuesta;
+    if (a.ryo < amount || b.ryo < amount) { delete games.duelos[group][senderId]; save('juegos', games); return send(sock, group, 'El desafío se ha anulado: un combatiente ya no tiene saldo suficiente.'); }
+    const chance = 0.5 + (RANKS.indexOf(a.rango) - RANKS.indexOf(b.rango)) * 0.04;
+    const challengerWins = Math.random() < chance;
+    const winner = challengerWins ? pending.retador : senderId, loser = challengerWins ? senderId : pending.retador;
+    const win = challengerWins ? a : b, lose = challengerWins ? b : a;
+    const bounty = games.recompensas[group]?.[loser] || 0;
+    if (!Number.isSafeInteger(amount + bounty) || !canAdd(win.ryo, amount + bounty)) return send(sock, group, 'La recompensa supera el saldo máximo; el desafío permanece sin resolver.');
+    lose.ryo -= amount; win.ryo += amount + bounty;
+    if (bounty) delete games.recompensas[group][loser];
+    delete games.duelos[group][senderId];
+    addHistory(win, `Victoria en duelo contra ${loser}: ${amount} Ryō${bounty ? ` y recompensa ${bounty} Ryō` : ''}`);
+    addHistory(lose, `Derrota en duelo contra ${winner}: ${amount} Ryō`);
+    saveGameTransaction();
+    return send(sock, group, `『 DUELO 』\n${tag(winner)} ha quebrado la defensa de ${tag(loser)}.\n◈ Victoria: ${amount} Ryō.${bounty ? `\n◈ Recompensa cobrada: ${bounty} Ryō.` : ''}\nEl dolor ha decidido el combate.`, [winner, loser]);
+  }
+  if (command === 'recompensas' && !args) {
+    const entries = Object.entries(games.recompensas[group] || {});
+    if (!entries.length) return send(sock, group, '『 MERCADO NEGRO 』\nNo hay recompensas activas en este dominio.');
+    return send(sock, group, `『 MERCADO NEGRO 』\n${entries.map(([jid, amount]) => `◈ ${tag(jid)} — ${amount} Ryō`).join('\n')}`, entries.map(([jid]) => jid));
+  }
   if (command === 'tienda' && !args) return send(sock, group, `『 TIENDA OFICIAL 』\n◈ Ticket de Perdón — 1400 Ryō | .buyperdon\n• Evita la expulsión al llegar a 5 sanciones y deja 4/5.\n◈ Título Personalizado — 2500 Ryō | .buytitulo [texto]\n• Graba un título de hasta 25 caracteres.\n◈ Pergamino de Ascenso — 3000 Ryō | .buyrango\n• Sube un rango, hasta A; no concede S ni S+.`);
   if (['cartera', 'balance'].includes(command)) {
     const jid = context.mentionedJid?.[0] ? await canonical(sock, context.mentionedJid[0]) : senderId;
@@ -480,7 +740,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     if (!clan) return send(sock, group, 'Ese clan no existe en los registros.');
     delete clans[clan];
     for (const profile of Object.values(profiles)) if (typeof profile.clan === 'string' && profile.clan.toLowerCase() === clan.toLowerCase()) delete profile.clan;
-    save('clanes', clans); save('perfiles', profiles);
+    saveTransaction({ clanes: clans, perfiles: profiles });
     return send(sock, group, `El clan ${clan} ha sido borrado de nuestros registros.`);
   }
   if (['top', 'jerarquia'].includes(command) && !args) {
@@ -503,11 +763,14 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     const jid = context.mentionedJid?.[0] ? await canonical(sock, context.mentionedJid[0]) : await canonical(sock, sender);
     const profile = ensureProfile(jid);
     const record = discipline[jid] || { sanciones: 0, meritos: 0 };
-    if (command === 'historial') return send(sock, group, `『 HISTORIAL 』\n◈ Usuario: ${tag(jid)}\n◈ Méritos: ${record.meritos}\n◈ Sanciones: ${record.sanciones}/5\n${WARNING}`, [jid]);
+    if (command === 'historial') {
+      const history = profile.historial.slice(-20).map(h => `• ${h.fecha.slice(0, 10)} — ${h.accion}`).join('\n') || '• Sin registros.';
+      return send(sock, group, `『 HISTORIAL 』\n◈ Usuario: ${tag(jid)}\n◈ Méritos: ${record.meritos}\n◈ Sanciones: ${record.sanciones}/5\n◈ Registros recientes:\n${history}\n${WARNING}`, [jid]);
+    }
     const role = await roleName(sock, jid);
     return send(sock, group, `『 PERFIL NINJA 』\n◈ Usuario: ${tag(jid)}\n◈ Puesto: ${role}\n◈ Clan: ${profile.clan || 'Ninguno'}\n◈ Rango Ninja: ${profile.rango}\n◈ Antigüedad: ${seniority(profile)}\n◈ Ryō: ${profile.ryo}\n◈ Tickets de Perdón: ${profile.ticketsPerdon}\n◈ Título: ${profile.titulo || 'Ninguno'}\n◈ Disciplina: ${record.meritos} méritos | ${record.sanciones}/5 sanciones\n◈ Misión Activa: ${profile.misiones[group]?.descripcion || 'Ninguna'}\n◈ Medallas de Honor:\n${listItems(profile.medallas, 'nombre')}\n◈ Logros:\n${listItems(profile.logros, 'descripcion')}\n${WARNING}`, [jid]);
   }
-  const adminCommands = ['bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'mision', 'completarmision', 'quitarlogro'];
+  const adminCommands = ['bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'mision', 'completarmision', 'quitarlogro', 'vigilancia', 'cazarrecompensas'];
   if (!adminCommands.includes(command)) return;
   let authorized = leader || await isAuthorized(sock, sender) || await isAuthorized(sock, msg.key.participant);
   if (!authorized) {
@@ -515,6 +778,26 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     catch { return send(sock, group, 'No puedo verificar tu autoridad en este dominio.'); }
   }
   if (!authorized) return send(sock, group, 'No tienes autoridad para imponer tu voluntad en Akatsuki.');
+  if (command === 'vigilancia' && !args) {
+    groups[group].vigilancia = !groups[group].vigilancia; save('grupos', groups);
+    return send(sock, group, groups[group].vigilancia ? 'Vigilaré las invitaciones a otros grupos y canales.' : 'La vigilancia de invitaciones ha terminado.');
+  }
+  if (command === 'cazarrecompensas') {
+    let target = await targetOf(sock, context);
+    const amount = positiveAmount(argumentAfterMention(args, context));
+    if (!target || !amount) return send(sock, group, 'Menciona o cita al objetivo e indica una cantidad entera positiva.');
+    let metadata;
+    try { metadata = await groupInfo(sock, group); } catch { return send(sock, group, 'No puedo verificar la presencia del objetivo.'); }
+    const participant = await findGroupParticipant(sock, metadata, target);
+    if (!participant) return send(sock, group, 'El objetivo no pertenece a este dominio.');
+    target = await participantIdentity(sock, participant);
+    if (!target.endsWith('@s.whatsapp.net')) return send(sock, group, 'No puedo verificar la identidad del objetivo.');
+    games.recompensas[group] ??= {};
+    const previous = games.recompensas[group][target] || 0;
+    if (!canAdd(previous, amount)) return send(sock, group, 'La recompensa supera el límite permitido.');
+    games.recompensas[group][target] = previous + amount; save('juegos', games);
+    return send(sock, group, `${tag(target)} lleva una recompensa de ${previous + amount} Ryō.`, [target]);
+  }
   const progressionCommands = ['subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'mision', 'completarmision', 'quitarlogro'];
   if (progressionCommands.includes(command)) {
     const jid = await targetOf(sock, context);
@@ -551,6 +834,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
       return send(sock, group, `${tag(jid)}, ${medal ? 'la medalla' : 'el logro'} ${title} ha sido retirado del expediente.`, [jid]);
     }
     if (command === 'mision') {
+      if (!await eligible(sock, jid)) return send(sock, group, `${tag(jid)} necesita un dúo o rango A para recibir misiones.`, [jid]);
       if (!value) return send(sock, group, 'Indica la misión que debe cumplir el objetivo.');
       if (profile.misiones[group]) return send(sock, group, `${tag(jid)} ya tiene una misión activa en este dominio.`, [jid]);
       profile.misiones[group] = { descripcion: value, fecha: new Date().toISOString() };
@@ -558,6 +842,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
       return send(sock, group, `${tag(jid)}, tu misión es: ${value}. Cumple la voluntad de Akatsuki.`, [jid]);
     }
     const mission = profile.misiones[group];
+    if (mission && !await eligible(sock, jid)) return send(sock, group, `${tag(jid)} necesita un dúo o rango A para completar la misión.`, [jid]);
     if (!mission) return send(sock, group, `${tag(jid)} no tiene una misión activa en este dominio.`, [jid]);
     if (!canAdd(profile.ryo, 100)) return send(sock, group, 'La recompensa supera el límite permitido. La misión permanece activa.');
     delete profile.misiones[group]; profile.ryo += 100; addHistory(profile, `Misión completada en ${group}: ${mission.descripcion}`); storeProfile(jid, profile);
@@ -613,30 +898,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     return;
   }
   const record = discipline[target] || { sanciones: 0, meritos: 0 };
-  if (sanction) {
-    if (record.meritos > 0) record.meritos--; else record.sanciones = Math.min(5, record.sanciones + 1);
-    discipline[target] = record; save('disciplina', discipline);
-    let outcome = '';
-    if (record.sanciones >= 5) {
-      const p = ensureProfile(target);
-      if (p.ticketsPerdon > 0) {
-        p.ticketsPerdon--; record.sanciones = 4; storeProfile(target, p); save('disciplina', discipline);
-        outcome = '\nUn Ticket de Perdón ha evitado su ejecución. Su cuenta queda en 4/5.';
-      } else if (await isLeader(sock, target)) outcome = '\nEl Líder y el bot están protegidos de la expulsión.';
-      else {
-        try {
-          const metadata = await groupInfo(sock, group);
-          if (!await botIsAdmin(sock, metadata)) throw new Error('sin autoridad');
-          const removalTarget = await safeRemovalTarget(sock, metadata, target);
-          if (!removalTarget) throw new Error('identidad no verificable');
-          await removeParticipant(sock, group, removalTarget);
-          record.sanciones = 0; save('disciplina', discipline);
-          outcome = '\nHa sido expulsado por deslealtad. Su contador de sanciones vuelve a cero.';
-        } catch { outcome = '\nLa expulsión no pudo ejecutarse. La sanción permanece registrada.'; }
-      }
-    }
-    return send(sock, group, `${tag(target)} | Sanciones: ${record.sanciones} | Méritos: ${record.meritos}.${outcome}\n${WARNING}`, [target]);
-  }
+  if (sanction) return applySanction(sock, group, target);
   if (merit) { if (record.sanciones > 0) record.sanciones--; else record.meritos++; }
   else record.sanciones = Math.max(0, record.sanciones - 1);
   discipline[target] = record; save('disciplina', discipline);
