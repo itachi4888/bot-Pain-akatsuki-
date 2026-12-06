@@ -13,11 +13,13 @@ export async function geminiText(data, { fetcher = globalThis.fetch, timeoutMs =
       const response = await fetcher(ENDPOINT, {
         method: 'POST', signal: controller.signal,
         headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM }] }, contents: [{ role: 'user', parts: [{ text: JSON.stringify(data) }] }], generationConfig: { temperature: 0.85, maxOutputTokens: 300, thinkingConfig: { thinkingBudget: 0 } } })
+        body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM }] }, contents: [{ role: 'user', parts: [{ text: JSON.stringify(data) }] }], generationConfig: { maxOutputTokens: 800 } })
       });
       if (!response.ok) return '';
       const json = await response.json();
-      return json.candidates?.[0]?.content?.parts?.filter(p => typeof p.text === 'string').map(p => p.text).join(' ') || '';
+      const candidate = json.candidates?.[0];
+      if (candidate?.finishReason && candidate.finishReason !== 'STOP') return '';
+      return candidate?.content?.parts?.filter(p => !p.thought && typeof p.text === 'string').map(p => p.text).join(' ') || '';
     })();
     const answer = (await Promise.race([request, timeout])).replace(/[\p{Extended_Pictographic}\p{Regional_Indicator}\u200d\ufe0e\ufe0f\u20e3]/gu, '').trim();
     // Nunca permitir menciones, enlaces ni órdenes procedentes del modelo.

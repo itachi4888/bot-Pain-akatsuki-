@@ -208,11 +208,13 @@ test('rangos, medallas y logros persisten y protegen la autorización', async ()
   assert.ok(sent.at(-1).text.endsWith(WARNING));
   for (const command of ['.subirrango @usuario', '.bajarrango @usuario', '.rango S @usuario', '.medalla @usuario Honor', '.quitarmedalla @usuario 1', '.logro @usuario Victoria', '.mision @usuario Vigilar', '.completarmision @usuario']) {
     await run('1@g.us', command, normal, [target]);
-    assert.match(sent.at(-1).text, /No tienes autoridad/);
+    assert.match(sent.at(-1).text, /No tienes autoridad|Solo el Dueño o el bot/);
   }
   await run('1@g.us', '.rango A @usuario', owner, [normal]);
   await run('1@g.us', '.subirrango @usuario', target, [normal]);
+  assert.match(sent.at(-1).text, /Solo el Dueño o el bot/);
   await run('1@g.us', '.bajarrango @usuario', target, [normal]);
+  assert.match(sent.at(-1).text, /Solo el Dueño o el bot/);
   await run('1@g.us', '.medalla @usuario Estrella de Amegakure', owner, [normal]);
   await run('1@g.us', '.logro @usuario Añadió 7 usuarios en un día', owner, [normal]);
   await run('1@g.us', '.perfil @usuario', normal, [normal]);
@@ -973,4 +975,192 @@ test('los comandos institucionales y de consulta no pasan por Gemini', async () 
     assert.match(sent.at(-1).text, /Para ti soy Líder Pain o Pain-sama/);
     assert.equal(calls, 1);
   } finally { globalThis.fetch = fetchOriginal; if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey; }
+});
+
+test('solo el Dueño o el bot modifican rangos manualmente, incluso frente a administradores y miembros asignados', async () => {
+  const admin = '584249991001@s.whatsapp.net', ninja = '584249991002@s.whatsapp.net';
+  const original = sock.groupMetadata;
+  sock.groupMetadata = async () => ({ participants: [{ id: bot, admin: 'admin' }, { id: owner }, { id: admin, admin: 'admin' }, { id: target }, { id: ninja }] });
+  try {
+    await run('1@g.us', '.rango C @usuario', owner, [ninja]);
+    for (const who of [admin, target]) for (const command of ['.rango S @usuario', '.subirrango @usuario', '.bajarrango @usuario']) {
+      await run('1@g.us', command, who, [ninja]);
+      assert.match(sent.at(-1).text, /Solo el Dueño o el bot/);
+    }
+    assert.equal(JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')))[ninja].rango, 'C');
+    await run('1@g.us', '.subirrango @usuario', bot, [ninja]);
+    assert.equal(JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')))[ninja].rango, 'B');
+    await run('1@g.us', '.medalla @usuario Honor', admin, [ninja]);
+    assert.match(sent.at(-1).text, /medalla de honor/);
+  } finally { sock.groupMetadata = original; }
+});
+
+test('reclutamiento y líderes solo dependen del Dueño o el bot y actualizan ambos clanes', async () => {
+  const admin = '584249992001@s.whatsapp.net', a = '584249992002@s.whatsapp.net';
+  const metadata = sock.groupMetadata;
+  sock.groupMetadata = async () => ({ participants: [{ id: bot, admin: 'admin' }, { id: owner }, { id: admin, admin: 'admin' }, { id: target }, { id: a }] });
+  try {
+    await run('1@g.us', '.crearclan Clan Norte', owner);
+    await run('1@g.us', '.crearclan Clan Sur', owner);
+    await run('1@g.us', '.crearclan Falso', admin);
+    assert.match(sent.at(-1).text, /No tienes autoridad/);
+    await run('1@g.us', '.eliminarclan Clan Norte', admin);
+    assert.match(sent.at(-1).text, /No tienes autoridad/);
+    for (const sender of [admin, target]) for (const command of ['.reclutar @usuario Clan Norte', '.asignarliderclan Clan Norte @usuario']) {
+      await run('1@g.us', command, sender, [a]);
+      assert.match(sent.at(-1).text, /Solo el Dueño o el bot/);
+    }
+    await run('1@g.us', '.asignarliderclan Clan Norte @usuario', owner, [a]);
+    await run('1@g.us', '.clan Clan Norte', owner);
+    assert.match(sent.at(-1).text, /Líder: @584249992002/);
+    let data = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')));
+    assert.equal(data[a].clan, 'Clan Norte');
+    await run('1@g.us', '.reclutar @usuario Clan Sur', bot, [a]);
+    data = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'perfiles.json')));
+    assert.equal(data[a].clan, 'Clan Sur');
+    let clans = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'clanes.json')));
+    assert.equal(clans['Clan Norte'].lider, undefined);
+    await run('1@g.us', '.asignarliderclan Clan Sur @usuario', owner, [a]);
+    await run('1@g.us', '.salirclan', a);
+    clans = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'clanes.json')));
+    assert.equal(clans['Clan Sur'].lider, undefined);
+    await run('1@g.us', '.eliminarclan Clan Norte', owner); await run('1@g.us', '.eliminarclan Clan Sur', owner);
+  } finally { sock.groupMetadata = metadata; }
+});
+
+test('emblemas se comprimen, cobran solo cuando corresponde y se restauran con sus datos', async () => {
+  const sharp = (await import('sharp')).default, { Readable } = await import('node:stream');
+  const image = await sharp({ create: { width: 1000, height: 800, channels: 3, background: '#5b0000' } }).png().toBuffer();
+  const chief = '584249993001@s.whatsapp.net', outsider = '584249993002@s.whatsapp.net';
+  const time = Date.now; let now = 2200000000000; Date.now = () => now;
+  const quote = (who, text = '.emblemaclan') => ({ key: { remoteJid: '1@g.us', participant: who }, message: { extendedTextMessage: { text, contextInfo: { stanzaId: 'image-id', participant: chief, quotedMessage: { imageMessage: { mimetype: 'image/png', fileLength: image.length } } } } } });
+  const download = async () => Readable.from([image]);
+  const state = name => JSON.parse(readFileSync(path.join(process.env.DATA_DIR, `${name}.json`)));
+  try {
+    await run('1@g.us', '.crearclan Clan Prueba', owner);
+    await run('1@g.us', '.asignarliderclan Clan Prueba @usuario', owner, [chief]);
+    await handleMessage(sock, quote(outsider, '.emblemaclan Clan Prueba'), download);
+    assert.match(sent.at(-1).text, /Solo el Dueño/);
+    await handleMessage(sock, quote(chief), download);
+    assert.match(sent.at(-1).text, /Necesitas 100 Ryō/);
+    await run('1@g.us', '.diario', chief); await run('1@g.us', '.trabajar', chief);
+    now += 28800001; await run('1@g.us', '.trabajar', chief);
+    const before = state('perfiles')[chief].ryo;
+    await handleMessage(sock, quote(chief), async () => Readable.from([Buffer.from('imagen corrupta')]));
+    assert.match(sent.at(-1).text, /No se ha cobrado/);
+    assert.equal(state('perfiles')[chief].ryo, before);
+    await handleMessage(sock, quote(chief), download);
+    assert.equal(state('perfiles')[chief].ryo, before - 100);
+    const saved = state('clanes');
+    assert.equal(saved['Clan Prueba'].lider, chief);
+    const buffer = Buffer.from(saved['Clan Prueba'].emblema, 'base64');
+    const info = await sharp(buffer).metadata();
+    assert.equal(info.format, 'jpeg'); assert.ok(info.width <= 640 && info.height <= 640);
+    await run('1@g.us', '.clan Clan Prueba');
+    assert.deepEqual(sent.at(-1).image, buffer);
+    const { spawnSync } = await import('node:child_process');
+    const script = `import { handleMessage } from './index.js'; const sock = { user: { id: '${bot}' }, sendMessage: async (_, msg) => console.log(JSON.stringify({ hasImage: Buffer.isBuffer(msg.image), caption: msg.caption })) }; await handleMessage(sock, { key: { remoteJid: '1@g.us', participant: '${owner}' }, message: { conversation: '.clan Clan Prueba' } });`;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: process.cwd(), env: { ...process.env, NODE_ENV: 'test' }, encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(JSON.parse(child.stdout.trim()).hasImage, true);
+    assert.match(JSON.parse(child.stdout.trim()).caption, /Líder: @584249993001/);
+    await run('1@g.us', '.respaldo', owner);
+    const backupMessage = [...sent].reverse().find(message => message.fileName === 'clanes.json');
+    assert.ok(backupMessage);
+    assert.deepEqual(JSON.parse(readFileSync(backupMessage.document.url))['Clan Prueba'], saved['Clan Prueba']);
+    assert.match(sent.findLast(message => message.caption?.includes('Líder: @584249993001')).caption, /Líder: @584249993001/);
+    assert.ok(sent.findLast(message => message.caption?.includes('Líder: @584249993001')).mentions.includes(chief));
+    await handleMessage(sock, quote(owner, '.emblemaclan Clan Prueba'), download);
+    assert.equal(state('perfiles')[chief].ryo, before - 100);
+    const backup = JSON.stringify(saved);
+    const { Readable: Stream } = await import('node:stream');
+    const restore = { key: { remoteJid: owner }, message: { extendedTextMessage: { text: '.restaurar', contextInfo: { stanzaId: 'backup', participant: bot, quotedMessage: { documentMessage: { fileName: 'clanes.json', caption: '『 RESPALDO AKATSUKI 』' } } } } } };
+    await handleMessage(sock, restore, async () => Stream.from([Buffer.from(backup)]));
+    assert.deepEqual(state('clanes')['Clan Prueba'], saved['Clan Prueba']);
+    await run('1@g.us', '.clan Clan Prueba');
+    assert.deepEqual(sent.at(-1).image, buffer);
+    for (const invalid of ['not-base64', Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64')]) {
+      const malformed = JSON.stringify({ 'Clan Prueba': { lider: chief, emblema: invalid } });
+      await handleMessage(sock, restore, async () => Stream.from([Buffer.from(malformed)]));
+      assert.match(sent.at(-1).text, /datos actuales permanecen intactos/);
+      assert.deepEqual(state('clanes')['Clan Prueba'], saved['Clan Prueba']);
+    }
+    await run('1@g.us', '.eliminarclan Clan Prueba', owner);
+  } finally { Date.now = time; }
+});
+
+test('reuniones del clan mencionan solo miembros presentes, también con identidad LID', async () => {
+  const chief = '584249994001@s.whatsapp.net', member = '584249994002@s.whatsapp.net', absent = '584249994003@s.whatsapp.net', other = '584249994004@s.whatsapp.net', lid = '998877@lid';
+  const original = sock.groupMetadata;
+  try {
+    await run('1@g.us', '.crearclan Reunion', owner);
+    await run('1@g.us', '.asignarliderclan Reunion @usuario', owner, [chief]);
+    await run('1@g.us', '.reclutar @usuario Reunion', owner, [member]);
+    await run('1@g.us', '.reclutar @usuario Reunion', owner, [absent]);
+    sock.groupMetadata = async () => ({ participants: [{ id: bot, admin: 'admin' }, { id: owner }, { id: chief }, { id: lid, phoneNumber: member }, { id: other, admin: 'admin' }] });
+    await run('1@g.us', '.reunion Reunion', other);
+    assert.match(sent.at(-1).text, /Solo el Dueño/);
+    await run('1@g.us', '.reunion Reunion', chief);
+    assert.deepEqual(sent.at(-1).mentions, [chief, lid]);
+    assert.ok(!sent.at(-1).mentions.includes(absent));
+    assert.ok(!sent.at(-1).mentions.includes(other));
+    sock.groupMetadata = async () => { throw new Error('sin metadatos'); };
+    await run('1@g.us', '.reunion Reunion', owner);
+    assert.match(sent.at(-1).text, /No puedo verificar/);
+    sock.groupMetadata = original;
+    await run('1@g.us', '.eliminarclan Reunion', owner);
+  } finally { sock.groupMetadata = original; }
+});
+
+test('Gemini usa una petición REST compatible y descarta respuestas incompletas o de pensamiento', async () => {
+  const { geminiText } = await import('../gemini.js');
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'AQ.test';
+  let request;
+  try {
+    const result = await geminiText({ tipo: 'conversacion', mensaje: 'hola' }, { fetcher: async (url, opts) => {
+      request = { url, opts, body: JSON.parse(opts.body) };
+      return { ok: true, json: async () => ({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'privado', thought: true }, { text: 'El dolor enseña.' }] } }] }) };
+    } });
+    assert.equal(result, 'El dolor enseña.');
+    assert.equal(request.opts.headers['x-goog-api-key'], 'AQ.test');
+    assert.match(request.url, /models\/gemini-2\.5-flash:generateContent$/);
+    assert.equal(request.body.generationConfig.maxOutputTokens, 800);
+    assert.equal(request.body.generationConfig.temperature, undefined);
+    assert.equal(request.body.generationConfig.thinkingConfig, undefined);
+    assert.equal(await geminiText({ tipo: 'conversacion' }, { fetcher: async () => ({ ok: true, json: async () => ({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'Texto incompleto' }] } }] }) }) }), '');
+  } finally { if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey; }
+});
+
+test('Baileys prepara imagen, leyenda y menciones del expediente de clan', async () => {
+  const { generateWAMessageContent } = await import('@whiskeysockets/baileys');
+  const sharp = (await import('sharp')).default;
+  const image = await sharp({ create: { width: 60, height: 60, channels: 3, background: '#441111' } }).jpeg().toBuffer();
+  const contents = await generateWAMessageContent({ image, caption: '『 CLAN 』\n◈ Líder: @584241111111', mentions: [target] }, { upload: async () => ({ mediaUrl: 'https://example.invalid/image', directPath: '/image' }) });
+  assert.equal(contents.imageMessage.caption, '『 CLAN 』\n◈ Líder: @584241111111');
+  assert.deepEqual(contents.imageMessage.contextInfo.mentionedJid, [target]);
+  assert.ok(contents.imageMessage.mediaKey.length > 0);
+});
+
+test('el menú incluye todos los nuevos comandos de clan y la ubicación de los rangos', async () => {
+  await run('1@g.us', '.menu');
+  const menu = sent.at(-1).caption || sent.at(-1).text;
+  for (const command of ['.reclutar', '.asignarliderclan', '.emblemaclan', '.reunion', '.clan', '.rango', '.subirrango', '.bajarrango']) assert.ok(menu.includes(command), command);
+  assert.ok(menu.indexOf('.rango ') > menu.indexOf('*Solo el Dueño o el bot*'));
+});
+
+test('emblema comprueba datos reales, límite de descarga y autor de la cita', async () => {
+  const { Readable } = await import('node:stream');
+  const sharp = (await import('sharp')).default;
+  const image = await sharp({ create: { width: 48, height: 48, channels: 3, background: '#111111' } }).jpeg().toBuffer();
+  const quote = { key: { remoteJid: '1@g.us', participant: owner }, message: { extendedTextMessage: { text: '.emblemaclan Escudo', contextInfo: { stanzaId: 'quoted-1', participant: bot, quotedMessage: { imageMessage: { mimetype: 'image/jpeg' } } } } } };
+  try {
+    await run('1@g.us', '.crearclan Escudo', owner);
+    await handleMessage(sock, quote, async message => { assert.equal(message.key.fromMe, true); assert.equal(message.key.id, 'quoted-1'); return Readable.from([image]); });
+    const before = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'clanes.json')))['Escudo'].emblema;
+    assert.ok(before);
+    await handleMessage(sock, quote, async () => Readable.from([Buffer.alloc(5 * 1024 * 1024 + 1)]));
+    assert.match(sent.at(-1).text, /No se ha cobrado/);
+    assert.equal(JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'clanes.json')))['Escudo'].emblema, before);
+  } finally { await run('1@g.us', '.eliminarclan Escudo', owner); }
 });
