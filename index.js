@@ -434,14 +434,14 @@ async function handleBackup(sock, msg, command, sender, context, download) {
 const BIJUUS = ['Ichibi — Shukaku', 'Nibi — Matatabi', 'Sanbi — Isobu', 'Yonbi — Son Gokū', 'Gobi — Kokuō', 'Rokubi — Saiken', 'Nanabi — Chōmei', 'Hachibi — Gyūki', 'Kyūbi — Kurama'];
 const BIJUU_IMAGES = ['1-shukaku.jpg', '2-matatabi.jpg', '3-isobu.jpg', '4-son-goku.jpg', '5-kokuo.jpg', '6-saiken.jpg', '7-chomei.jpg', '8-gyuki.jpg', '9-kurama.jpg'];
 
-// El MP3 no debe etiquetarse como MP4 sin convertirlo: algunos clientes no lo reproducen.
+// Las notas de voz se convierten de MP3 a Ogg/Opus, formato compatible con WhatsApp.
 async function speechAudio() {
   const local = process.env.SPEECH_AUDIO_PATH ? path.resolve(process.env.SPEECH_AUDIO_PATH) : SPEECH_AUDIO;
   if (process.env.SPEECH_AUDIO_PATH && !existsSync(local)) throw new Error('No existe el archivo indicado en SPEECH_AUDIO_PATH.');
   const source = existsSync(local) ? local : SPEECH_AUDIO_URL;
   const { stdout } = await runFile(process.env.FFMPEG_PATH || 'ffmpeg', [
     '-nostdin', '-v', 'error', '-rw_timeout', '15000000', '-i', source,
-    '-vn', '-c:a', 'aac', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'
+    '-vn', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', '48k', '-application', 'audio', '-f', 'ogg', 'pipe:1'
   ], { encoding: 'buffer', maxBuffer: 20 * 1024 * 1024, timeout: 30000 });
   if (!stdout.length) throw new Error('El audio convertido está vacío.');
   return stdout;
@@ -604,7 +604,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     await send(sock, group, `*Akatsuki se ha reunido...*\n\n${roster(roles)}\n\n${extraRoster()}`, rosterMentions([...roles, ...EXTRA_ROLES]));
     try {
       const audio = await speechAudio();
-      await sock.sendMessage(group, { audio, mimetype: 'audio/mp4', ptt: true });
+      await sock.sendMessage(group, { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true });
     } catch (err) { console.error('No se pudo preparar o enviar el audio de Akatsuki:', err.message); }
     return;
   }

@@ -6,7 +6,7 @@ import path from 'node:path';
 process.env.NODE_ENV = 'test';
 process.env.DATA_DIR = mkdtempSync(path.join(tmpdir(), 'pain-test-'));
 const fakeFfmpeg = path.join(process.env.DATA_DIR, 'ffmpeg-fake');
-writeFileSync(fakeFfmpeg, '#!/usr/bin/env node\nif (process.env.FFMPEG_ARGS) require("node:fs").writeFileSync(process.env.FFMPEG_ARGS, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write("audio-mp4-test");\n', { mode: 0o755 });
+writeFileSync(fakeFfmpeg, '#!/usr/bin/env node\nif (process.env.FFMPEG_ARGS) require("node:fs").writeFileSync(process.env.FFMPEG_ARGS, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write("audio-opus-test");\n', { mode: 0o755 });
 process.env.FFMPEG_PATH = fakeFfmpeg;
 const { handleMessage, handleParticipants, startHttpServer, acceptUpsert, connect, WARNING } = await import('../index.js');
 after(() => rmSync(process.env.DATA_DIR, { recursive: true, force: true }));
@@ -103,8 +103,8 @@ test('los tres alias presentan los puestos en el orden solicitado y Obito solo s
   for (const command of ['presentacion', 'presentar', 'akatsuki']) {
     await run('1@g.us', `.${command}`);
     const message = sent.at(-2);
-    assert.deepEqual(sent.at(-1).audio, Buffer.from('audio-mp4-test'));
-    assert.equal(sent.at(-1).mimetype, 'audio/mp4');
+    assert.deepEqual(sent.at(-1).audio, Buffer.from('audio-opus-test'));
+    assert.equal(sent.at(-1).mimetype, 'audio/ogg; codecs=opus');
     assert.equal(sent.at(-1).ptt, true);
     assert.ok(message.text.startsWith('*Akatsuki se ha reunido...*'));
     assert.deepEqual(message.text.split('\n').filter(line => line.startsWith('| ')).map(line => line.split(':')[0].slice(2)), names);
@@ -792,8 +792,10 @@ test('el audio local tiene prioridad y se convierte; si falla se conserva la pre
     await run('1@g.us', '.presentacion');
     let args = JSON.parse(readFileSync(argsFile));
     assert.equal(args[args.indexOf('-i') + 1], file);
-    assert.equal(args[args.indexOf('-c:a') + 1], 'aac');
-    assert.equal(args[args.indexOf('-f') + 1], 'mp4');
+    assert.equal(args[args.indexOf('-c:a') + 1], 'libopus');
+    assert.equal(args[args.indexOf('-ac') + 1], '1');
+    assert.equal(args[args.indexOf('-ar') + 1], '48000');
+    assert.equal(args[args.indexOf('-f') + 1], 'ogg');
     assert.equal(sent.at(-1).ptt, true);
     delete process.env.SPEECH_AUDIO_PATH;
     await run('1@g.us', '.presentacion');

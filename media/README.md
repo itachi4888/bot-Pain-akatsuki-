@@ -2,7 +2,7 @@
 
 Las imágenes de los nueve bijū están en `bijuus/` y se incluyen en Docker. Puedes reemplazarlas conservando sus nombres.
 
-`pain_menu.jpg` y `pain_akatsuki.mp3` son opcionales. Coloca el MP3 aquí antes de construir o indica su ubicación con `SPEECH_AUDIO_PATH`. Si no existe, se intenta el enlace configurado. Se necesita FFmpeg para convertirlo a MP4 antes del envío; Docker lo incluye. Consulta la sección Multimedia del README principal.
+`pain_menu.jpg` y `pain_akatsuki.mp3` son opcionales. Coloca el MP3 aquí antes de construir o indica su ubicación con `SPEECH_AUDIO_PATH`. Si no existe, se intenta el enlace configurado. Se necesita FFmpeg para convertirlo a Ogg/Opus antes del envío; Docker lo incluye. Consulta la sección Multimedia del README principal.
 
 ## Fuentes de las imágenes
 
