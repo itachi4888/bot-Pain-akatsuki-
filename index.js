@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { geminiText } from './gemini.js';
+import { groqText, reportGroqConfiguration } from './groq.js';
 import sharp from 'sharp';
 
 // Números internacionales sin + ni espacios. Las variables de entorno prevalecen.
@@ -279,10 +279,22 @@ function characterInfo(name) {
   return `『 ${full.toUpperCase()} 』\n◈ Origen: ${village}.\n◈ Anillo: ${ring}.\n◈ Compañero: ${partner}.\n◈ Especialidad: ${abilities}.\n— ${judgment}`;
 }
 const actionScope = new AsyncLocalStorage();
+// Memoria acotada y efímera: evita repetir comentarios recientes sin guardar datos personales.
+const recentActionComments = new Map();
+const angles = ['el costo de las decisiones', 'la disciplina y la voluntad', 'la causa y sus consecuencias', 'la calma antes del conflicto', 'la fragilidad del poder', 'el sacrificio y la paz'];
+let angleIndex = 0;
+function actionHistory(key) { return recentActionComments.get(key) || []; }
+function rememberActionComment(key, comment) {
+  if (!comment) return;
+  const history = [...actionHistory(key), comment].slice(-8);
+  recentActionComments.delete(key); recentActionComments.set(key, history);
+  while (recentActionComments.size > 200) recentActionComments.delete(recentActionComments.keys().next().value);
+}
+
 const AI_ACTIONS = new Set(['pain','llegue','me','bienvenida','asignar','quitar','empezar','terminar','convocacion','expulsar','kick','sancion','merito','subirrango','bajarrango','rango','medalla','quitarmedalla','logro','quitarlogro','mision','completarmision','crearclan','eliminarclan','reclutar','asignarliderclan','emblemaclan','reunion','unirmeclan','salirclan','diario','trabajar','patrullar','donar','buyperdon','buytitulo','buyrango','crearduo','entrarduo','salirduo','crear','entrar','salir','invocarbijuu','invocar','sellar','duelo','aceptar','vigilancia','cazarrecompensas','evento']);
 async function actionComment(sock, text, mentions = []) {
   const ctx = actionScope.getStore();
-  if (!ctx || !AI_ACTIONS.has(ctx.action) || !process.env.GEMINI_API_KEY || text === 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.') return '';
+  if (!ctx || !AI_ACTIONS.has(ctx.action) || !process.env.GROQ_API_KEY || text === 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.') return '';
   try {
     const techniques = { Itachi: 'Amaterasu, Tsukuyomi, Sharingan', Kisame: 'Samehada, técnicas de agua', Konan: 'danzas y técnicas de papel', Deidara: 'arcilla explosiva', Sasori: 'marionetas y veneno', Kakuzu: 'Jiongu e hilos', Hidan: 'guadaña y ritual de Jashin', Orochimaru: 'serpientes y técnicas prohibidas', Zetsu: 'esporas e infiltración', Obito: 'Kamui y Sharingan', Madara: 'Susanoo y técnicas de fuego', Sasuke: 'Sharingan, Chidori y Amaterasu', Nagato: 'Rinnegan y Camino Deva' };
     const people = [], ids = new Set();
@@ -297,7 +309,10 @@ async function actionComment(sock, text, mentions = []) {
       result = result.replaceAll(tag(jid), alias).replaceAll(tag(id), alias);
       people.push({ identidad: alias, personaje: role || 'sin asignar', rango: profileOf(id).rango, tecnicas: techniques[role] || undefined });
     }
-    return geminiText({ tipo: 'accion', instruccion: ctx.action === 'sellar' || ctx.action === 'aceptar' || ctx.action === 'duelo' ? 'Narra brevemente de forma cinematográfica solo lo que permite el resultado; no alteres el resultado.' : 'Añade un breve comentario filosófico sin cambiar el resultado.', accion: ctx.action, resultado: result.replace(/@\d+/g, 'ninja').slice(0, 1200), bestia: ctx.bijuu || undefined, participantes: people });
+    const historyKey = `${ctx.group}|${ctx.action}`;
+    const comment = await groqText({ tipo: 'accion', perspectiva: angles[angleIndex++ % angles.length], instruccion: ctx.action === 'sellar' || ctx.action === 'aceptar' || ctx.action === 'duelo' ? 'Narra de forma cinematográfica e incluye técnicas o armas oficiales de los personajes asignados indicados, solo en la medida que permite el resultado; no alteres el resultado. Si el duelo es un desafío pendiente, no narres un combate ya resuelto.' : 'Añade un breve comentario filosófico sin cambiar el resultado.', accion: ctx.action, resultado: result.replace(/@\d+/g, 'ninja').slice(0, 1200), bestia: ctx.bijuu || undefined, participantes: people }, { previousResponses: actionHistory(historyKey) });
+    rememberActionComment(historyKey, comment);
+    return comment;
   } catch { return ''; }
 }
 async function withActionComment(sock, text, mentions) {
@@ -603,7 +618,7 @@ async function watchMessage(sock, msg, text) {
   const prefix = deleted ? 'La difusión de invitaciones ajenas quebranta nuestra voluntad.\n' : 'No pude borrar la invitación; la vigilancia ha registrado la falta.\n';
   const profile = ensureProfile(target);
   addHistory(profile, `Vigilancia: sanción por invitación externa en ${group}`); storeProfile(target, profile);
-  await actionScope.run({ action: 'evento', sender: target }, () => applySanction(sock, group, target, prefix, true));
+  await actionScope.run({ action: 'evento', sender: target, group }, () => applySanction(sock, group, target, prefix, true));
   return true;
 }
 // Memoria corta por usuario y grupo; no se comparte entre conversaciones ni se persiste.
@@ -621,9 +636,9 @@ async function converse(sock, group, sender, input) {
   const title = /\b(?:l[ií]der\s+pain|pain[ -]sama)\b/iu.test(text);
   const informal = /(?<![\p{L}\p{N}_])(?:t[uú]|tuyo|tuya|tus|tienes|puedes|quieres|sabes|eres|dime|haz)(?![\p{L}\p{N}_])/iu.test(text);
   const correction = disrespect ? 'Tu insolencia no quedará impune. Puedo imponer una sanción o degradar tu rango; mi autoridad en Akatsuki es absoluta.' : (!title || informal) ? 'Para ti soy Líder Pain o Pain-sama. Respetar a tus superiores es un principio de Akatsuki.' : '';
-  const response = await geminiText({ tipo: 'conversacion', mensaje: text, perfil: { rango: profile.rango, clan: profile.clan || null, duo: duo?.name || null, personaje: await roleName(sock, identity), historial: (profile.historial || []).slice(-5).map(h => String(h.accion).slice(0, 180)) }, charla_reciente: history });
+  const response = await groqText({ tipo: 'conversacion', mensaje: text, perfil: { rango: profile.rango, clan: profile.clan || null, duo: duo?.name || null, personaje: await roleName(sock, identity), historial: (profile.historial || []).slice(-5).map(h => String(h.accion).slice(0, 180)) }, charla_reciente: history }, { previousResponses: history.map(turn => turn.comentario).filter(Boolean) });
   const answer = [correction, response || 'Escucho tus palabras. Recuerda que toda decisión conduce a sus consecuencias.'].filter(Boolean).join('\n\n');
-  conversationMemory.delete(key); conversationMemory.set(key, { time: now, turns: [...history, { usuario: text, pain: answer.slice(0, 1000) }].slice(-5) });
+  conversationMemory.delete(key); conversationMemory.set(key, { time: now, turns: [...history, { usuario: text, pain: answer.slice(0, 1000), comentario: response }].slice(-5) });
   while (conversationMemory.size > 200) conversationMemory.delete(conversationMemory.keys().next().value);
   return actionScope.run(null, () => send(sock, group, answer));
 }
@@ -632,7 +647,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
   const action = raw.match(/^\.([\p{L}]+)/u)?.[1]?.toLowerCase();
   const sender = msg.key.fromMe ? (sock.user?.id || botJid) : (msg.key.participantAlt || msg.key.participant || msg.key.remoteJidAlt || msg.key.remoteJid);
   const bijuu = games.bijuus[msg.key.remoteJid]?.nombre;
-  return actionScope.run({ action, sender, bijuu }, () => handleMessageInner(sock, msg, download));
+  return actionScope.run({ action, sender, bijuu, group: msg.key.remoteJid }, () => handleMessageInner(sock, msg, download));
 }
 async function handleMessageInner(sock, msg, download = downloadMediaMessage) {
   const group = msg.key.remoteJid;
@@ -648,9 +663,8 @@ async function handleMessageInner(sock, msg, download = downloadMediaMessage) {
   const { text, context } = extract(msg.message);
   if (isGroup && groups[group]?.active && await watchMessage(sock, msg, text)) return;
   const direct = text.trim().match(/^\.(?:lider\s+pain|liderpain|pain-sama)(?:\s+([\s\S]*))?$/iu);
-  const quotedBot = isGroup && !msg.key.fromMe && context.stanzaId && context.quotedMessage && await isBot(sock, context.participant);
-  if (isGroup && groups[group]?.active && !msg.key.fromMe && (direct || (!text.startsWith('.') && quotedBot && text.trim()))) {
-    return converse(sock, group, resolvedSender, direct ? (direct[1] || '') : text);
+  if (isGroup && groups[group]?.active && !msg.key.fromMe && direct) {
+    return converse(sock, group, resolvedSender, direct[1] || '');
   }
   if (!text.startsWith('.')) return;
   const initial = text.match(/^\.([\p{L}]+)/u);
@@ -1179,7 +1193,7 @@ async function handleParticipants(sock, update) {
     const text = update.action === 'add'
       ? `Has entrado en los dominios de nuestra organización, ${tag(jid)}. Aquí conocerás el verdadero significado del dolor y la paz. Lee las reglas o serás descartado. Escribe .reglas.`
       : `${tag(jid)} ha desertado Akatsuki. Los débiles no soportan el peso de nuestra voluntad.`;
-    await actionScope.run({ action: 'evento', sender: jid }, () => send(sock, update.id, text, [jid]));
+    await actionScope.run({ action: 'evento', sender: jid, group: update.id }, () => send(sock, update.id, text, [jid]));
   }
 }
 
@@ -1242,6 +1256,7 @@ function startHttpServer(port = Number(process.env.PORT || 10000)) {
 }
 export { handleMessage, handleParticipants, startHttpServer, acceptUpsert, connect, WARNING };
 if (process.env.NODE_ENV !== 'test') {
+  reportGroqConfiguration();
   startHttpServer();
   connect().catch(err => { console.error('No se pudo iniciar:', err.message); process.exit(1); });
 }
