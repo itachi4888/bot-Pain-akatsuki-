@@ -1,6 +1,6 @@
 # Pain | Akatsuki
 
-Bot de WhatsApp para grupos, con Baileys y comandos con prefijo `.`. Por defecto no responde ni procesa eventos en grupos hasta que el Dueño active cada uno con `.pain`. Solo admite cinco grupos activos a la vez. Los puestos y los contadores de disciplina son globales; la activación y la bienvenida son independientes por grupo.
+Bot de WhatsApp para grupos, con Baileys y comandos con prefijo `.`. Por defecto no responde ni procesa eventos en grupos hasta que el Dueño o el bot active cada uno con `.pain`. Solo admite cinco grupos activos a la vez. Los puestos y los contadores de disciplina son globales; la activación y la bienvenida son independientes por grupo.
 
 ## Requisitos e instalación
 
@@ -35,7 +35,7 @@ Si configuras `AUTH_DIR` por separado, también debe estar en almacenamiento per
 
 ## Copias manuales por WhatsApp
 
-Solo el Dueño o el bot pueden solicitar `.respaldo`, desde su chat privado o desde un grupo activo. Los documentos JSON del directorio de datos se envían al chat privado del solicitante, sin incluir `auth/` ni `creds.json`. Para restaurar, responde en WhatsApp a un documento recibido del respaldo con `.restaurar`; el archivo se valida y se recarga inmediatamente. El límite de restauración es de 10 MB por archivo. Las copias pueden contener datos personales: guárdalas de forma privada.
+Solo el Dueño o el bot pueden solicitar `.respaldo`, desde su chat privado o desde un grupo activo. Los comandos propios recientes se procesan también si WhatsApp los entrega como eventos `append`; no se reejecuta el historial antiguo. Los documentos JSON del directorio de datos se envían al chat privado del solicitante, sin incluir `auth/` ni `creds.json`. Para restaurar, responde en WhatsApp a un documento recibido del respaldo con `.restaurar`; el archivo se valida y se recarga inmediatamente. El límite de restauración es de 10 MB por archivo. Las copias pueden contener datos personales: guárdalas de forma privada.
 
 El respaldo es manual y no incluye la sesión de WhatsApp. No reemplaza un volumen persistente: tras perder el almacenamiento efímero tendrás que volver a vincular la cuenta antes de restaurar y los cambios desde la última copia se perderán.
 
@@ -45,7 +45,7 @@ Sube opcionalmente `media/pain_menu.jpg` y `media/pain_akatsuki.mp3` antes de co
 
 ## Comandos
 
-- `.pain`: el Dueño activa o desactiva el grupo actual.
+- `.pain`: el Dueño o la cuenta del bot activa o desactiva el grupo actual.
 - `.diario` otorga 75 Ryō cada 24 horas; `.trabajar` o `.patrullar`, 15 Ryō cada 8 horas. `.cartera` / `.balance [@usuario]` consulta el saldo y `.donar @usuario [cantidad]` transfiere Ryō.
 - `.tienda` muestra los artículos: `.buyperdon` (1400 Ryō), `.buytitulo [texto]` (2500 Ryō, máximo 25 caracteres) y `.buyrango` (3000 Ryō, solo hasta A). Completar una misión otorga 100 Ryō. El ticket evita la expulsión al alcanzar cinco sanciones y deja cuatro.
 - La promoción a S+ y `.reglas` anuncian la evaluación de antigüedad para un posible ascenso a administrador; el bot no concede ese cargo automáticamente.
@@ -59,6 +59,6 @@ Sube opcionalmente `media/pain_menu.jpg` y `media/pain_akatsuki.mp3` antes de co
 - `.asignar Itachi @usuario`, `.quitar Itachi`: Dueño, administradores del grupo o miembros asignados; se admite mencionar o citar al asignar. Puestos: Itachi, Konan, Kisame, Deidara, Sasori, Hidan, Kakuzu, Obito, Zetsu, Orochimaru, Madara, Sasuke y Nagato. Cada persona ocupa como máximo un puesto.
 - `.bienvenida`, `.empezar reunion`, `.terminar reunion`, `.convocacion`, `.expulsar @usuario`, `.kick @usuario`, `.expulsar de akatsuki @usuario`, `.sancion @usuario`, `.merito @usuario`, `.quitar sancion @usuario`: Dueño, administradores del grupo o miembros asignados. Para acciones sobre usuarios se acepta mención o respuesta citada.
 
-Los méritos y sanciones se compensan mutuamente. Al alcanzar cinco sanciones se intenta expulsar al usuario y se reinicia el contador solo si WhatsApp confirma la expulsión. Si falla, el contador permanece en cinco para permitir un nuevo intento; el Dueño nunca es expulsado. La resolución de identidades LID depende de los datos disponibles en Baileys: si WhatsApp no proporciona el vínculo entre LID y número, puede ser necesario volver a mencionar al usuario o esperar a que se resuelva. Por seguridad, no se expulsa a un participante cuya identidad no pueda verificarse como distinta del Dueño.
+Los méritos y sanciones se compensan mutuamente. Al alcanzar cinco sanciones se intenta expulsar al usuario y se reinicia el contador solo si WhatsApp confirma la expulsión. Si falla, el contador permanece en cinco para permitir un nuevo intento; el Dueño y el bot nunca son expulsados. La resolución de identidades LID depende de los datos disponibles en Baileys: si WhatsApp no proporciona el vínculo entre LID y número, puede ser necesario volver a mencionar al usuario o esperar a que se resuelva. Por seguridad, no se expulsa a un participante cuya identidad no pueda verificarse como distinta del Dueño y del bot. Ambos tienen la misma autoridad para comandos; las acciones de grupo siguen requiriendo que WhatsApp reconozca al bot como administrador cuando corresponda.
 
 Ejecuta `npm test` para las pruebas locales. Estas usan un cliente simulado y no sustituyen la verificación con una cuenta y grupo reales. El uso de bibliotecas no oficiales puede estar sujeto a las políticas de WhatsApp.

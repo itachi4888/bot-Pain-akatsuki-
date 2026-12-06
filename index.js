@@ -52,6 +52,7 @@ if (members.Tobi && !members.Obito) {
 const norm = jid => jid ? jidNormalizedUser(jid) : '';
 const tag = jid => '@' + jid.split('@')[0];
 const ownerJid = `${OWNER_NUMBER}@s.whatsapp.net`;
+const botJid = `${BOT_NUMBER}@s.whatsapp.net`;
 
 // Serializar eventos evita carreras en el límite de grupos y los contadores.
 let queue = Promise.resolve();
@@ -70,8 +71,12 @@ async function same(sock, a, b) {
   return (await canonical(sock, a)) === (await canonical(sock, b));
 }
 async function isOwner(sock, jid) { return same(sock, jid, ownerJid); }
+async function isBot(sock, jid) {
+  return await same(sock, jid, botJid) || await same(sock, jid, sock.user?.id) || await same(sock, jid, sock.user?.lid);
+}
+async function isLeader(sock, jid) { return await isOwner(sock, jid) || await isBot(sock, jid); }
 async function isAuthorized(sock, jid) {
-  if (await isOwner(sock, jid)) return true;
+  if (await isLeader(sock, jid)) return true;
   for (const member of Object.values(members)) if (member && await same(sock, member, jid)) return true;
   return false;
 }
@@ -139,7 +144,7 @@ const menu = `╔══『 AKATSUKI 』══
 | .expulsar / .kick / .expulsar de akatsuki @usuario
 | *Disciplina*
 | .sancion / .merito / .quitar sancion @usuario
-| *Solo el Dueño*
+| *Solo el Dueño o el bot*
 | .pain — activar o desactivar el grupo
 | .crearclan / .eliminarclan [nombre] — administrar clanes (Dueño o bot)
 | .respaldo / .restaurar — copia de datos (Dueño o bot)
@@ -183,17 +188,17 @@ async function senderIsGroupAdmin(sock, group, sender, alternate) {
 }
 async function botIsAdmin(sock, metadata) {
   for (const p of metadata.participants) {
-    if ((await same(sock, p.id, sock.user?.id) || await same(sock, p.id, sock.user?.lid) || await same(sock, p.phoneNumber, sock.user?.id)) && (p.admin === 'admin' || p.admin === 'superadmin')) return true;
+    if ((await same(sock, p.id, sock.user?.id) || await same(sock, p.id, sock.user?.lid) || await same(sock, p.lid, sock.user?.lid) || await same(sock, p.phoneNumber, sock.user?.id)) && (p.admin === 'admin' || p.admin === 'superadmin')) return true;
   }
   return false;
 }
-// Nunca expulsar un LID cuya identidad no pueda verificarse: podría ser el Dueño.
+// Nunca expulsar un LID cuya identidad no pueda verificarse: podría ser el Dueño o el bot.
 async function safeRemovalTarget(sock, metadata, target) {
   const identity = await canonical(sock, target);
   for (const p of metadata.participants) {
     if (await same(sock, p.id, target) || await same(sock, p.lid, target) || await same(sock, p.phoneNumber, target)) {
       const pn = await canonical(sock, p.phoneNumber || p.id);
-      if (!pn.endsWith('@s.whatsapp.net') || await isOwner(sock, pn) || await isOwner(sock, identity)) return '';
+      if (!pn.endsWith('@s.whatsapp.net') || await isLeader(sock, pn) || await isLeader(sock, identity)) return '';
       return p.id;
     }
   }
@@ -344,16 +349,17 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
   const args = (match[2] || '').trim();
   const sender = msg.key.fromMe ? norm(sock.user?.id || `${BOT_NUMBER}@s.whatsapp.net`) : norm(isGroup ? (msg.key.participantAlt || msg.key.participant) : (msg.key.remoteJidAlt || group));
   if (!sender) return;
-  const owner = await isOwner(sock, sender);
-  const bot = msg.key.fromMe || await same(sock, sender, `${BOT_NUMBER}@s.whatsapp.net`);
+  const owner = await isOwner(sock, sender) || await isOwner(sock, msg.key.participant);
+  const bot = msg.key.fromMe || await isBot(sock, sender) || await isBot(sock, msg.key.participant);
+  const leader = owner || bot;
   if (['respaldo', 'restaurar'].includes(command)) {
-    if (!owner && !bot) return;
+    if (!leader) return;
     if (isGroup && !groups[group]?.active) return;
     return handleBackup(sock, msg, command, sender, context, download);
   }
   if (!isGroup) return;
   if (command === 'pain' && !args) {
-    if (!owner) return;
+    if (!leader) return;
     const current = groups[group] || {};
     if (!current.active && Object.values(groups).filter(g => g.active).length >= 5) return send(sock, group, 'El límite de cinco dominios activos ya está establecido.');
     current.active = !current.active;
@@ -430,7 +436,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     return send(sock, group, `${tag(senderId)}, tu compra ha sido registrada. Saldo: ${p.ryo} Ryō.`, [senderId]);
   }
   if (command === 'crearclan') {
-    if (!owner && !bot) return send(sock, group, 'No tienes autoridad para fundar un clan.');
+    if (!leader) return send(sock, group, 'No tienes autoridad para fundar un clan.');
     const name = args.replace(/\s+/g, ' ').trim();
     if (!/^[\p{L}\p{N}][\p{L}\p{N} -]{1,29}$/u.test(name) || ['__proto__', 'constructor', 'prototype'].includes(name.toLowerCase())) return send(sock, group, 'Indica un nombre válido de 2 a 30 letras, números, espacios o guiones.');
     if (Object.keys(clans).some(clan => clan.toLocaleLowerCase() === name.toLocaleLowerCase())) return send(sock, group, 'Ese clan ya existe en nuestros registros.');
@@ -469,7 +475,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     return send(sock, group, `${tag(senderId)} ha abandonado el clan ${previous}. Las decisiones tienen consecuencias.`, [senderId]);
   }
   if (command === 'eliminarclan') {
-    if (!owner && !bot) return send(sock, group, 'No tienes autoridad para eliminar un clan.');
+    if (!leader) return send(sock, group, 'No tienes autoridad para eliminar un clan.');
     const clan = Object.keys(clans).find(name => name.toLowerCase() === args.toLowerCase());
     if (!clan) return send(sock, group, 'Ese clan no existe en los registros.');
     delete clans[clan];
@@ -503,7 +509,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
   }
   const adminCommands = ['bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'mision', 'completarmision', 'quitarlogro'];
   if (!adminCommands.includes(command)) return;
-  let authorized = bot || await isAuthorized(sock, sender) || await isAuthorized(sock, msg.key.participant);
+  let authorized = leader || await isAuthorized(sock, sender) || await isAuthorized(sock, msg.key.participant);
   if (!authorized) {
     try { authorized = await senderIsGroupAdmin(sock, group, sender, msg.key.participant); }
     catch { return send(sock, group, 'No puedo verificar tu autoridad en este dominio.'); }
@@ -597,7 +603,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
   const suffix = sanction || removeSanction ? `\n${WARNING}` : '';
   if (!target) return send(sock, group, `Menciona o cita al objetivo.${suffix}`);
   if (kicking) {
-    if (await isOwner(sock, target)) return send(sock, group, 'El Líder no puede ser expulsado.');
+    if (await isLeader(sock, target)) return send(sock, group, 'El Líder y el bot no pueden ser expulsados.');
     const metadata = await groupInfo(sock, group);
     if (!await botIsAdmin(sock, metadata)) return send(sock, group, 'Necesito autoridad de administrador para expulsar.');
     const removalTarget = await safeRemovalTarget(sock, metadata, target);
@@ -616,7 +622,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
       if (p.ticketsPerdon > 0) {
         p.ticketsPerdon--; record.sanciones = 4; storeProfile(target, p); save('disciplina', discipline);
         outcome = '\nUn Ticket de Perdón ha evitado su ejecución. Su cuenta queda en 4/5.';
-      } else if (await isOwner(sock, target)) outcome = '\nEl Líder está protegido de la expulsión.';
+      } else if (await isLeader(sock, target)) outcome = '\nEl Líder y el bot están protegidos de la expulsión.';
       else {
         try {
           const metadata = await groupInfo(sock, group);
@@ -650,6 +656,21 @@ async function handleParticipants(sock, update) {
   }
 }
 
+// Los mensajes propios pueden llegar como append; no ejecutar historial antiguo.
+const eventStartSeconds = Math.floor(Date.now() / 1000);
+const seenMessages = new Map();
+function acceptUpsert(msg, type, now = Date.now()) {
+  if (type !== 'notify') {
+    const timestamp = Number(msg.messageTimestamp);
+    if (type !== 'append' || !msg.key?.fromMe || !Number.isFinite(timestamp) || timestamp < eventStartSeconds || timestamp * 1000 < now - 120000 || timestamp * 1000 > now + 30000) return false;
+  }
+  if (!msg.key?.id) return type === 'notify';
+  const id = `${msg.key.remoteJid || ''}|${msg.key.id}|${msg.key.fromMe ? 'self' : 'other'}`;
+  if (seenMessages.has(id)) return false;
+  seenMessages.set(id, now);
+  while (seenMessages.size > 2048) seenMessages.delete(seenMessages.keys().next().value);
+  return true;
+}
 let retries = 0;
 async function connect() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
@@ -676,8 +697,7 @@ async function connect() {
     }
   });
   sock.ev.on('messages.upsert', ({ messages, type }) => {
-    if (type !== 'notify') return;
-    for (const msg of messages) enqueue(() => handleMessage(sock, msg));
+    for (const msg of messages) if (acceptUpsert(msg, type)) enqueue(() => handleMessage(sock, msg));
   });
   sock.ev.on('group-participants.update', update => enqueue(() => handleParticipants(sock, update)));
 }
@@ -689,7 +709,7 @@ function startHttpServer(port = Number(process.env.PORT || 10000)) {
   server.listen(port, '0.0.0.0');
   return server;
 }
-export { handleMessage, handleParticipants, startHttpServer, WARNING };
+export { handleMessage, handleParticipants, startHttpServer, acceptUpsert, WARNING };
 if (process.env.NODE_ENV !== 'test') {
   startHttpServer();
   connect().catch(err => { console.error('No se pudo iniciar:', err.message); process.exit(1); });
