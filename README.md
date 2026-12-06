@@ -5,6 +5,7 @@ Bot de WhatsApp para grupos, con Baileys y comandos con prefijo `.`. Por defecto
 ## Requisitos e instalación
 
 - Node.js 20 o superior (se recomienda Node.js 22).
+- FFmpeg en el PATH para convertir el audio de la presentación (Docker ya lo incluye).
 - Una cuenta de WhatsApp para el bot y otra para el Dueño, con sus números internacionales sin `+` ni espacios.
 - Para reuniones y expulsiones, el bot debe ser administrador del grupo.
 
@@ -41,7 +42,12 @@ El respaldo es manual y no incluye la sesión de WhatsApp. No reemplaza un volum
 
 ## Multimedia
 
-Sube opcionalmente `media/pain_menu.jpg` y `media/pain_akatsuki.mp3` antes de construir la imagen Docker. Sin imagen, el menú se envía como texto. Si falta el MP3 local, el bot intentará enviar el audio desde el enlace de Myinstants proporcionado; el hosting necesita acceso a ese sitio. Si la descarga falla, la presentación se envía sin audio. El archivo local tiene prioridad y permite funcionar sin acceso a Myinstants. El audio se envía tal como se pidió, con `ptt: true` y `mimetype: audio/mp4`; algunos clientes de WhatsApp podrían no reproducir un MP3 etiquetado como MP4. Para mayor compatibilidad, el archivo debe contener audio realmente compatible con ese MIME, aunque conserve el nombre indicado.
+Las nueve ilustraciones de los bijū están incluidas en `media/bijuus/`. Al invocar una bestia se envía su imagen y la información en un mensaje espaciado; si la imagen falla, se envía el texto igualmente. Son imágenes de referencia tomadas de páginas externas; consulta sus fuentes y la nota sobre derechos en `media/README.md`.
+
+El menú puede usar opcionalmente `media/pain_menu.jpg`; la imagen y el menú se envían juntos en un solo mensaje, con espacio entre comandos. Si la imagen no está disponible o falla su envío, se envía el menú como texto. Para el audio, coloca el archivo en `media/pain_akatsuki.mp3` **antes de construir o desplegar**. Las rutas predeterminadas se resuelven desde la carpeta del proyecto, no desde el directorio desde el que se inicia el proceso. También puedes establecer `SPEECH_AUDIO_PATH` a la ruta de un archivo accesible para el proceso (por ejemplo, en un volumen montado). En Docker, reconstruye la imagen si añades el archivo al repositorio, o monta el archivo en un volumen y configura esa variable. Verifica las mayúsculas y que el usuario del proceso tenga permiso de lectura.
+
+El archivo local tiene prioridad. Si no existe el archivo predeterminado, se intenta el enlace de Myinstants proporcionado; el hosting debe poder acceder a él. FFmpeg convierte el audio a AAC en un contenedor MP4 antes de enviarlo con `ptt: true` y `mimetype: audio/mp4`, en lugar de etiquetar un MP3 como MP4. Si configuras `SPEECH_AUDIO_PATH` y ese archivo no existe, el error se registra en vez de usar el enlace. Instala FFmpeg para ejecución fuera de Docker, o especifica su ejecutable con `FFMPEG_PATH`. Si la conversión o el envío falla, la presentación de texto se conserva y el error aparece en los registros. La reproducción real depende de WhatsApp y del archivo de origen.
+
 
 ## Comandos
 

@@ -1,11 +1,14 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 process.env.NODE_ENV = 'test';
 process.env.DATA_DIR = mkdtempSync(path.join(tmpdir(), 'pain-test-'));
-const { handleMessage, handleParticipants, startHttpServer, acceptUpsert, WARNING } = await import('../index.js');
+const fakeFfmpeg = path.join(process.env.DATA_DIR, 'ffmpeg-fake');
+writeFileSync(fakeFfmpeg, '#!/usr/bin/env node\nif (process.env.FFMPEG_ARGS) require("node:fs").writeFileSync(process.env.FFMPEG_ARGS, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write("audio-mp4-test");\n', { mode: 0o755 });
+process.env.FFMPEG_PATH = fakeFfmpeg;
+const { handleMessage, handleParticipants, startHttpServer, acceptUpsert, connect, WARNING } = await import('../index.js');
 after(() => rmSync(process.env.DATA_DIR, { recursive: true, force: true }));
 const owner = '584247771355@s.whatsapp.net';
 const target = '584241111111@s.whatsapp.net';
@@ -26,7 +29,7 @@ test('activación, límite y permisos', async () => {
   await run('1@g.us', '.pain', target); assert.equal(sent.length, 0);
   for (let i = 1; i <= 5; i++) await run(`${i}@g.us`, '.pain');
   await run('6@g.us', '.pain'); assert.match(sent.at(-1).text, /cinco/);
-  await run('1@g.us', '.menu'); assert.match(sent.at(-1).text, /AKATSUKI/);
+  await run('1@g.us', '.menu'); assert.match(sent.at(-1).caption || sent.at(-1).text, /AKATSUKI/);
 });
 test('asignación global, bienvenida y sanciones', async () => {
   await run('1@g.us', '.asignar Itachi @usuario', owner, [target]);
@@ -100,7 +103,8 @@ test('los tres alias presentan los puestos en el orden solicitado y Obito solo s
   for (const command of ['presentacion', 'presentar', 'akatsuki']) {
     await run('1@g.us', `.${command}`);
     const message = sent.at(-2);
-    assert.deepEqual(sent.at(-1).audio, { url: 'https://www.myinstants.com/media/sounds/tmpfrnrbdpw.mp3' });
+    assert.deepEqual(sent.at(-1).audio, Buffer.from('audio-mp4-test'));
+    assert.equal(sent.at(-1).mimetype, 'audio/mp4');
     assert.equal(sent.at(-1).ptt, true);
     assert.ok(message.text.startsWith('*Akatsuki se ha reunido...*'));
     assert.deepEqual(message.text.split('\n').filter(line => line.startsWith('| ')).map(line => line.split(':')[0].slice(2)), names);
@@ -153,7 +157,7 @@ test('extras aparecen y admiten asignación por administradores y miembros', asy
     await run('1@g.us', '.pain', admin);
     assert.equal(sent.length, count);
     await run('1@g.us', '.menu', admin);
-    assert.match(sent.at(-1).text, /AKATSUKI/);
+    assert.match(sent.at(-1).caption || sent.at(-1).text, /AKATSUKI/);
   } finally { sock.groupMetadata = original; }
 });
 
@@ -556,7 +560,8 @@ test('bijuu: probabilidades por rango, límite, tiempo de espera y bono', async 
       if (index < 4) await run('1@g.us', `.crearduo D${index}`, ninja);
       Math.random = () => 0;
       await run('1@g.us', '.invocar bijuu', owner);
-      assert.match(sent.at(-1).text, /Ichibi/);
+      assert.match(sent.at(-1).caption, /Ichibi/);
+      assert.match(sent.at(-1).image.url, /1-shukaku\.jpg$/);
       await run('1@g.us', '.invocarbijuu', owner);
       assert.match(sent.at(-1).text, /Ya existe/);
       Math.random = () => (index + 1) / 10;
@@ -750,4 +755,96 @@ test('un LID no permite desafiar al bot ni evadir la identidad de la recompensa'
     assert.ok(sent.at(-1).mentions.includes(person));
     assert.ok(!sent.at(-1).mentions.includes(userLid));
   } finally { sock.groupMetadata = original; }
+});
+
+
+test('cada bijū aparece con su imagen y la invocación conserva un respaldo de texto', async () => {
+  const random = Math.random, time = Date.now, originalSend = sock.sendMessage;
+  let now = 1900000000000;
+  const names = ['shukaku', 'matatabi', 'isobu', 'son-goku', 'kokuo', 'saiken', 'chomei', 'gyuki', 'kurama'];
+  const ninja = '584249999000@s.whatsapp.net';
+  try {
+    Date.now = () => now;
+    await run('2@g.us', '.rango A @usuario', owner, [ninja]);
+    for (let i = 0; i < 9; i++) {
+      Math.random = () => (i + 0.1) / 9;
+      await run('2@g.us', '.invocarbijuu');
+      assert.match(sent.at(-1).image.url, new RegExp(`${i + 1}-${names[i]}\\.jpg$`));
+      assert.match(sent.at(-1).caption, new RegExp(`Colas: ${i + 1}`));
+      Math.random = () => 0; now += 61000;
+      await run('2@g.us', '.sellar', ninja);
+      assert.match(sent.at(-1).text, /ha sellado/);
+    }
+    sock.sendMessage = async (id, message) => { if (message.image) throw new Error('imagen rechazada'); return originalSend(id, message); };
+    Math.random = () => 0;
+    await run('2@g.us', '.invocarbijuu');
+    assert.match(sent.at(-1).text, /Ichibi/);
+    now += 61000; await run('2@g.us', '.sellar', ninja);
+  } finally { Math.random = random; Date.now = time; sock.sendMessage = originalSend; }
+});
+
+test('el audio local tiene prioridad y se convierte; si falla se conserva la presentación', async () => {
+  const file = path.join(process.env.DATA_DIR, 'audio con espacios.mp3');
+  const argsFile = path.join(process.env.DATA_DIR, 'ffmpeg-args.json');
+  writeFileSync(file, 'archivo de prueba');
+  process.env.SPEECH_AUDIO_PATH = file; process.env.FFMPEG_ARGS = argsFile;
+  try {
+    await run('1@g.us', '.presentacion');
+    let args = JSON.parse(readFileSync(argsFile));
+    assert.equal(args[args.indexOf('-i') + 1], file);
+    assert.equal(args[args.indexOf('-c:a') + 1], 'aac');
+    assert.equal(args[args.indexOf('-f') + 1], 'mp4');
+    assert.equal(sent.at(-1).ptt, true);
+    delete process.env.SPEECH_AUDIO_PATH;
+    await run('1@g.us', '.presentacion');
+    args = JSON.parse(readFileSync(argsFile));
+    assert.match(args[args.indexOf('-i') + 1], /media\/pain_akatsuki\.mp3$/);
+    process.env.FFMPEG_PATH = path.join(process.env.DATA_DIR, 'no-existe');
+    await run('1@g.us', '.presentacion');
+    assert.ok(sent.at(-1).text.startsWith('*Akatsuki se ha reunido...*'));
+  } finally { delete process.env.SPEECH_AUDIO_PATH; delete process.env.FFMPEG_ARGS; process.env.FFMPEG_PATH = fakeFfmpeg; }
+});
+
+
+test('el menú usa un solo mensaje con imagen, comandos espaciados y respaldo de texto', async () => {
+  const original = sock.sendMessage;
+  try {
+    const before = sent.length;
+    await run('1@g.us', '.menu');
+    assert.equal(sent.length, before + 1);
+    assert.match(sent.at(-1).image.url, /pain_menu\.jpg$/);
+    const caption = sent.at(-1).caption;
+    assert.match(caption, /\.invocarbijuu/);
+    assert.match(caption, /\.respaldo/);
+    assert.match(caption, /\.profile[^\n]*\n\n\| \.historial/);
+    sock.sendMessage = async (id, message) => { if (message.image) throw new Error('imagen rechazada'); return original(id, message); };
+    await run('1@g.us', '.menu');
+    assert.equal(sent.at(-1).text, caption);
+  } finally { sock.sendMessage = original; }
+});
+
+
+test('la conexión solicita un código y evita reconexiones duplicadas o tras cerrar sesión', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { DisconnectReason } = await import('@whiskeysockets/baileys');
+  const sockets = [], timers = [], requested = [];
+  const deps = {
+    loadAuth: async () => ({ state: { creds: { registered: false } }, saveCreds: () => {} }),
+    fetchVersion: async () => { throw new Error('red no disponible'); },
+    createSocket: () => { const socket = { ev: new EventEmitter(), requestPairingCode: async number => { requested.push(number); return 'TESTCODE'; } }; sockets.push(socket); return socket; },
+    schedule: (fn, delay) => timers.push({ fn, delay })
+  };
+  const first = await connect(deps);
+  first.ev.emit('connection.update', { qr: 'x' });
+  first.ev.emit('connection.update', { qr: 'x' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requested, ['584244494407']);
+  first.ev.emit('connection.update', { connection: 'open' });
+  first.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: 408 } } } });
+  first.ev.emit('connection.update', { connection: 'close' });
+  assert.equal(timers.length, 1); assert.equal(timers[0].delay, 1000);
+  timers[0].fn(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sockets.length, 2);
+  sockets[1].ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: DisconnectReason.loggedOut } } } });
+  assert.equal(timers.length, 1);
 });
