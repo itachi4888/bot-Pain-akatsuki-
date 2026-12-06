@@ -855,11 +855,11 @@ test('la conexión solicita un código y evita reconexiones duplicadas o tras ce
   assert.equal(timers.length, 1);
 });
 
-test('Gemini respeta comandos fijos, datos exactos y aviso final de disciplina', async () => {
-  const fetchOriginal = globalThis.fetch, oldKey = process.env.GEMINI_API_KEY;
+test('Groq respeta comandos fijos, datos exactos y aviso final de disciplina', async () => {
+  const fetchOriginal = globalThis.fetch, oldKey = process.env.GROQ_API_KEY;
   const calls = [];
-  process.env.GEMINI_API_KEY = 'AQ.test';
-  globalThis.fetch = async (url, opts) => { calls.push({ url, opts, data: JSON.parse(JSON.parse(opts.body).contents[0].parts[0].text) }); return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'El dolor revela la verdad. 🔥' }] } }] }) }; };
+  process.env.GROQ_API_KEY = 'gsk_test';
+  globalThis.fetch = async (url, opts) => { calls.push({ url, opts, data: JSON.parse(JSON.parse(opts.body).messages[1].content) }); return { ok: true, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: 'El dolor revela la verdad. 🔥' } }] }) }; };
   try {
     await run('1@g.us', '.menu');
     await run('1@g.us', '.reglas');
@@ -869,8 +869,8 @@ test('Gemini respeta comandos fijos, datos exactos y aviso final de disciplina',
     assert.match(sent.at(-1).text, /75 Ryō/);
     assert.match(sent.at(-1).text, /El dolor revela la verdad\./);
     assert.doesNotMatch(sent.at(-1).text, /🔥/u);
-    assert.equal(calls.at(-1).opts.headers['x-goog-api-key'], 'AQ.test');
-    assert.match(calls.at(-1).url, /gemini-2\.5-flash:generateContent$/);
+    assert.equal(calls.at(-1).opts.headers.authorization, 'Bearer gsk_test');
+    assert.match(calls.at(-1).url, /api\.groq\.com\/openai\/v1\/chat\/completions$/);
     await run('1@g.us', '.sancion @usuario', owner, [target]);
     assert.ok(sent.at(-1).text.endsWith(WARNING));
     assert.match(sent.at(-1).text, /El dolor revela la verdad/);
@@ -878,14 +878,14 @@ test('Gemini respeta comandos fijos, datos exactos y aviso final de disciplina',
     const ninja = '584249111101@s.whatsapp.net';
     await run('1@g.us', '.diario', ninja);
     assert.equal(sent.at(-1).text, `@584249111101, has recibido 75 Ryō. Tu saldo es 75 Ryō.`);
-  } finally { globalThis.fetch = fetchOriginal; if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey; }
+  } finally { globalThis.fetch = fetchOriginal; if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey; }
 });
 
-test('Gemini conversa solo en grupos activos, reconoce citas y mantiene memoria aislada', async () => {
-  const fetchOriginal = globalThis.fetch, oldKey = process.env.GEMINI_API_KEY;
+test('Groq conversa solo en grupos activos, ignora citas y mantiene memoria aislada', async () => {
+  const fetchOriginal = globalThis.fetch, oldKey = process.env.GROQ_API_KEY;
   const calls = [];
-  process.env.GEMINI_API_KEY = 'AQ.test';
-  globalThis.fetch = async (_url, opts) => { calls.push(JSON.parse(JSON.parse(opts.body).contents[0].parts[0].text)); return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'La paz exige sacrificio.' }] } }] }) }; };
+  process.env.GROQ_API_KEY = 'gsk_test';
+  globalThis.fetch = async (_url, opts) => { calls.push(JSON.parse(JSON.parse(opts.body).messages[1].content)); return { ok: true, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: calls.length === 1 ? 'La paz exige sacrificio.' : `La paz exige una voluntad distinta ${['primera', 'segunda', 'tercera', 'cuarta', 'quinta'][calls.length % 5]}.` } }] }) }; };
   try {
     const a = '584249222201@s.whatsapp.net', b = '584249222202@s.whatsapp.net';
     await run('1@g.us', '.lider pain dime algo', a);
@@ -899,22 +899,26 @@ test('Gemini conversa solo en grupos activos, reconoce citas y mantiene memoria 
     const before = calls.length;
     await handleMessage(sock, reply(target, 'Una respuesta a otro usuario'));
     assert.equal(calls.length, before);
+    const sentBefore = sent.length;
     await handleMessage(sock, reply(bot, 'eres idiota'));
+    assert.equal(sent.length, sentBefore);
+    assert.equal(calls.length, before);
+    await run('1@g.us', '.liderpain eres idiota', a);
     assert.match(sent.at(-1).text, /sanción o degradar/);
     assert.equal(calls.length, before + 1);
     await run('6@g.us', '.liderpain Pain-sama hola', a);
     assert.equal(calls.length, before + 1);
-    delete process.env.GEMINI_API_KEY;
+    delete process.env.GROQ_API_KEY;
     await run('1@g.us', '.liderpain Pain-sama responde', a);
     assert.match(sent.at(-1).text, /Escucho tus palabras/);
-  } finally { globalThis.fetch = fetchOriginal; if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey; }
+  } finally { globalThis.fetch = fetchOriginal; if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey; }
 });
 
-test('Gemini recibe personaje, técnicas y resultado real de captura fallida', async () => {
-  const fetchOriginal = globalThis.fetch, oldKey = process.env.GEMINI_API_KEY, random = Math.random;
+test('Groq recibe personaje, técnicas y resultado real de captura fallida', async () => {
+  const fetchOriginal = globalThis.fetch, oldKey = process.env.GROQ_API_KEY, random = Math.random;
   const calls = [];
-  process.env.GEMINI_API_KEY = 'AQ.test';
-  globalThis.fetch = async (_url, opts) => { calls.push(JSON.parse(JSON.parse(opts.body).contents[0].parts[0].text)); return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Amaterasu ilumina el campo, pero el sello se rompe.' }] } }] }) }; };
+  process.env.GROQ_API_KEY = 'gsk_test';
+  globalThis.fetch = async (_url, opts) => { calls.push(JSON.parse(JSON.parse(opts.body).messages[1].content)); return { ok: true, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: 'Amaterasu ilumina el campo, pero el sello se rompe.' } }] }) }; };
   try {
     await run('1@g.us', '.rango A @usuario', owner, [target]);
     Math.random = () => 0;
@@ -930,7 +934,7 @@ test('Gemini recibe personaje, técnicas y resultado real de captura fallida', a
     assert.match(sent.at(-1).text, /sello ha fallado/);
     Math.random = () => 0;
     await run('1@g.us', '.sellar', target);
-  } finally { globalThis.fetch = fetchOriginal; Math.random = random; if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey; }
+  } finally { globalThis.fetch = fetchOriginal; Math.random = random; if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey; }
 });
 
 test('clanes conceden bono de trabajo, respetando plazo, salida y restauración', async () => {
@@ -954,19 +958,19 @@ test('clanes conceden bono de trabajo, respetando plazo, salida y restauración'
   } finally { Date.now = time; }
 });
 
-test('Gemini tiene tiempo límite y rechaza respuestas que alteran datos', async () => {
-  const { geminiText } = await import('../gemini.js');
-  const oldKey = process.env.GEMINI_API_KEY; process.env.GEMINI_API_KEY = 'AQ.test';
+test('Groq tiene tiempo límite y rechaza respuestas que alteran datos', async () => {
+  const { groqText } = await import('../groq.js');
+  const oldKey = process.env.GROQ_API_KEY; process.env.GROQ_API_KEY = 'gsk_test';
   try {
-    assert.equal(await geminiText({ tipo: 'accion' }, { timeoutMs: 10, fetcher: () => new Promise(() => {}) }), '');
-    assert.equal(await geminiText({ tipo: 'accion' }, { fetcher: async () => ({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Has recibido 999 Ryō.' }] } }] }) }) }), '');
-    assert.equal(await geminiText({ tipo: 'accion' }, { fetcher: async () => { throw new Error('red'); } }), '');
-  } finally { if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey; }
+    assert.equal(await groqText({ tipo: 'accion' }, { timeoutMs: 10, fetcher: () => new Promise(() => {}) }), '');
+    assert.equal(await groqText({ tipo: 'accion' }, { fetcher: async () => ({ ok: true, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: 'Has recibido 999 Ryō.' } }] }) }) }), '');
+    assert.equal(await groqText({ tipo: 'accion' }, { fetcher: async () => { throw new Error('red'); } }), '');
+  } finally { if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey; }
 });
 
-test('los comandos institucionales y de consulta no pasan por Gemini', async () => {
-  const fetchOriginal = globalThis.fetch, oldKey = process.env.GEMINI_API_KEY; let calls = 0;
-  process.env.GEMINI_API_KEY = 'AQ.test';
+test('los comandos institucionales y de consulta no pasan por Groq', async () => {
+  const fetchOriginal = globalThis.fetch, oldKey = process.env.GROQ_API_KEY; let calls = 0;
+  process.env.GROQ_API_KEY = 'gsk_test';
   globalThis.fetch = async () => { calls++; throw new Error('No debe invocarse'); };
   try {
     for (const cmd of ['.menu', '.presentacion', '.presentar', '.akatsuki', '.reglas', '.equipo', '.info Itachi', '.clanes', '.duos', '.tienda', '.recompensas', '.top', '.jerarquia', '.misiones', '.historial', '.profile', '.perfil', '.cartera', '.balance', '.grupos', '.respaldo']) await run('1@g.us', cmd, owner);
@@ -974,7 +978,7 @@ test('los comandos institucionales y de consulta no pasan por Gemini', async () 
     await run('1@g.us', '.liderpain Pain-sama, ¿tú comprendes?', target);
     assert.match(sent.at(-1).text, /Para ti soy Líder Pain o Pain-sama/);
     assert.equal(calls, 1);
-  } finally { globalThis.fetch = fetchOriginal; if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey; }
+  } finally { globalThis.fetch = fetchOriginal; if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey; }
 });
 
 test('solo el Dueño o el bot modifican rangos manualmente, incluso frente a administradores y miembros asignados', async () => {
@@ -1112,24 +1116,22 @@ test('reuniones del clan mencionan solo miembros presentes, también con identid
   } finally { sock.groupMetadata = original; }
 });
 
-test('Gemini usa una petición REST compatible y descarta respuestas incompletas o de pensamiento', async () => {
-  const { geminiText } = await import('../gemini.js');
-  const oldKey = process.env.GEMINI_API_KEY;
-  process.env.GEMINI_API_KEY = 'AQ.test';
-  let request;
+test('Groq utiliza la API oficial y descarta respuestas incompletas', async () => {
+  const { groqText } = await import('../groq.js');
+  const oldKey = process.env.GROQ_API_KEY; process.env.GROQ_API_KEY = 'gsk_test';
   try {
-    const result = await geminiText({ tipo: 'conversacion', mensaje: 'hola' }, { fetcher: async (url, opts) => {
+    let request;
+    const result = await groqText({ tipo: 'conversacion', mensaje: 'hola' }, { fetcher: async (url, opts) => {
       request = { url, opts, body: JSON.parse(opts.body) };
-      return { ok: true, json: async () => ({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'privado', thought: true }, { text: 'El dolor enseña.' }] } }] }) };
+      return { ok: true, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: 'El dolor enseña.' } }] }) };
     } });
     assert.equal(result, 'El dolor enseña.');
-    assert.equal(request.opts.headers['x-goog-api-key'], 'AQ.test');
-    assert.match(request.url, /models\/gemini-2\.5-flash:generateContent$/);
-    assert.equal(request.body.generationConfig.maxOutputTokens, 800);
-    assert.equal(request.body.generationConfig.temperature, undefined);
-    assert.equal(request.body.generationConfig.thinkingConfig, undefined);
-    assert.equal(await geminiText({ tipo: 'conversacion' }, { fetcher: async () => ({ ok: true, json: async () => ({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'Texto incompleto' }] } }] }) }) }), '');
-  } finally { if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey; }
+    assert.equal(request.url, 'https://api.groq.com/openai/v1/chat/completions');
+    assert.equal(request.opts.headers.authorization, 'Bearer gsk_test');
+    assert.equal(request.body.model, 'llama-3.3-70b-versatile');
+    assert.equal(request.body.messages[0].role, 'system');
+    assert.equal(await groqText({ tipo: 'conversacion' }, { fetcher: async () => ({ ok: true, json: async () => ({ choices: [{ finish_reason: 'length', message: { content: 'Texto incompleto' } }] }) }) }), '');
+  } finally { if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey; }
 });
 
 test('Baileys prepara imagen, leyenda y menciones del expediente de clan', async () => {
@@ -1163,4 +1165,118 @@ test('emblema comprueba datos reales, límite de descarga y autor de la cita', a
     assert.match(sent.at(-1).text, /No se ha cobrado/);
     assert.equal(JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'clanes.json')))['Escudo'].emblema, before);
   } finally { await run('1@g.us', '.eliminarclan Escudo', owner); }
+});
+
+test('Groq intenta el modelo alternativo solo ante 429, sin exponer la clave', async () => {
+  const { groqText } = await import('../groq.js');
+  const oldKey = process.env.GROQ_API_KEY, key = 'gsk_secret_test';
+  const logs = [], calls = [], logger = { error: message => logs.push(message) };
+  process.env.GROQ_API_KEY = key;
+  try {
+    const response = await groqText({ tipo: 'conversacion', mensaje: 'privado' }, { logger, fetcher: async (url, options) => {
+      calls.push(JSON.parse(options.body).model);
+      if (calls.length === 1) return { ok: false, status: 429, json: async () => ({ error: { code: 'rate_limit_exceeded', message: `fallo ${key}` } }) };
+      return { ok: true, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: 'El dolor enseña.' } }] }) };
+    } });
+    assert.equal(response, 'El dolor enseña.');
+    assert.deepEqual(calls, ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant']);
+    assert.match(logs.join(' '), /HTTP 429.*rate_limit_exceeded/);
+    assert.ok(!logs.join(' ').includes(key));
+    for (const status of [401, 403, 500]) {
+      let count = 0;
+      assert.equal(await groqText({ tipo: 'conversacion' }, { logger, fetcher: async () => { count++; return { ok: false, status, json: async () => ({ error: { message: 'fallo' } }) }; } }), '');
+      assert.equal(count, 1);
+    }
+    assert.equal(await groqText({ tipo: 'conversacion' }, { logger, timeoutMs: 10, fetcher: async () => ({ ok: false, status: 429, json: async () => { await new Promise(r => setTimeout(r, 30)); return {}; } }) }), '');
+    assert.match(logs.at(-1), /tiempo de espera agotado/);
+  } finally { if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey; }
+});
+
+test('Groq recibe ambos personajes y resultado real al aceptar un duelo', async () => {
+  const a = '584248870001@s.whatsapp.net', b = '584248870002@s.whatsapp.net';
+  const meta = sock.groupMetadata, random = Math.random, fetchOriginal = globalThis.fetch, oldKey = process.env.GROQ_API_KEY;
+  const calls = [];
+  sock.groupMetadata = async () => ({ participants: [{ id: bot, admin: 'admin' }, { id: owner }, { id: a }, { id: b }] });
+  try {
+    delete process.env.GROQ_API_KEY;
+    await run('1@g.us', '.quitar Itachi', owner);
+    await run('1@g.us', '.quitar Kisame', owner);
+    await run('1@g.us', '.asignar Itachi @usuario', owner, [a]);
+    await run('1@g.us', '.asignar Kisame @usuario', owner, [b]);
+    await run('1@g.us', '.diario', a); await run('1@g.us', '.diario', b);
+    process.env.GROQ_API_KEY = 'gsk_test';
+    globalThis.fetch = async (_url, opts) => { calls.push(JSON.parse(JSON.parse(opts.body).messages[1].content)); return { ok: true, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: 'Las técnicas revelan la voluntad de los combatientes.' } }] }) }; };
+    Math.random = () => 0;
+    await run('1@g.us', '.duelo @usuario 20', a, [b]);
+    assert.equal(calls.at(-1).accion, 'duelo');
+    assert.match(calls.at(-1).resultado, /desafía/);
+    await run('1@g.us', '.aceptar', b);
+    const call = calls.at(-1);
+    assert.equal(call.accion, 'aceptar');
+    assert.match(call.resultado, /ha quebrado la defensa/);
+    assert.deepEqual(new Set(call.participantes.map(p => p.personaje)), new Set(['Itachi', 'Kisame']));
+    assert.match(call.participantes.find(p => p.personaje === 'Kisame').tecnicas, /Samehada/);
+    assert.match(sent.at(-1).text, /Victoria: 20 Ryō/);
+  } finally {
+    sock.groupMetadata = meta; Math.random = random; globalThis.fetch = fetchOriginal;
+    if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey;
+  }
+});
+
+test('Groq evita repetir comentarios recientes y no reintenta fuera del plazo global', async () => {
+  const { groqText } = await import('../groq.js');
+  const oldKey = process.env.GROQ_API_KEY; process.env.GROQ_API_KEY = 'gsk_test';
+  let calls = 0, bodies = [];
+  const ok = text => ({ ok: true, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: text } }] }) });
+  try {
+    const result = await groqText({ tipo: 'accion' }, { logger: { error() {} }, previousResponses: ['El dolor enseña.'], fetcher: async (_url, opts) => { bodies.push(JSON.parse(opts.body)); return ok(++calls === 1 ? 'EL DOLOR ENSEÑA. 🔥' : 'La voluntad supera al miedo.'); } });
+    assert.equal(result, 'La voluntad supera al miedo.');
+    assert.equal(calls, 2);
+    assert.equal(bodies[0].temperature, 0.9);
+    assert.deepEqual(JSON.parse(bodies[0].messages[1].content).respuestas_recientes_a_no_repetir, ['El dolor enseña.']);
+    calls = 0;
+    assert.equal(await groqText({ tipo: 'accion' }, { logger: { error() {} }, previousResponses: ['El dolor enseña.'], fetcher: async () => { calls++; return ok('El dolor enseña.'); } }), '');
+    assert.equal(calls, 2);
+    calls = 0;
+    assert.equal(await groqText({ tipo: 'accion' }, { logger: { error() {} }, timeoutMs: 20, previousResponses: ['El dolor enseña.'], fetcher: async () => { calls++; if (calls === 1) return ok('El dolor enseña.'); return new Promise(() => {}); } }), '');
+    assert.equal(calls, 2);
+  } finally { if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey; }
+});
+
+test('Groq recibe resultado de captura exitosa y habilidades asignadas', async () => {
+  const oldKey = process.env.GROQ_API_KEY, fetchOriginal = globalThis.fetch, random = Math.random, time = Date.now;
+  const ninja = '584248880001@s.whatsapp.net', calls = [];
+  try {
+    delete process.env.GROQ_API_KEY;
+    await run('1@g.us', '.quitar Itachi', owner);
+    await run('1@g.us', '.asignar Itachi @usuario', owner, [ninja]);
+    await run('1@g.us', '.rango A @usuario', owner, [ninja]);
+    Math.random = () => 0; Date.now = () => 2300000000000;
+    await run('1@g.us', '.invocarbijuu', owner);
+    process.env.GROQ_API_KEY = 'gsk_test';
+    globalThis.fetch = async (_url, opts) => { calls.push(JSON.parse(JSON.parse(opts.body).messages[1].content)); return { ok: true, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: 'El Sharingan observa la bestia mientras las llamas de Amaterasu iluminan el sello.' } }] }) }; };
+    await run('1@g.us', '.sellar', ninja);
+    assert.match(calls.at(-1).resultado, /ha sellado/);
+    assert.equal(calls.at(-1).participantes[0].personaje, 'Itachi');
+    assert.match(calls.at(-1).participantes[0].tecnicas, /Sharingan/);
+    assert.match(sent.at(-1).text, /Amaterasu/);
+    assert.match(sent.at(-1).text, /recibe 200 Ryō/);
+  } finally { globalThis.fetch = fetchOriginal; Math.random = random; Date.now = time; if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey; }
+});
+
+test('comentarios de acción repetidos se sustituyen usando el historial reciente', async () => {
+  const oldKey = process.env.GROQ_API_KEY, fetchOriginal = globalThis.fetch, calls = [];
+  process.env.GROQ_API_KEY = 'gsk_test';
+  globalThis.fetch = async (_url, opts) => {
+    const data = JSON.parse(JSON.parse(opts.body).messages[1].content); calls.push(data);
+    return { ok: true, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: calls.length < 3 ? 'La paz tiene un precio.' : 'La voluntad da forma al destino.' } }] }) };
+  };
+  try {
+    await run('1@g.us', '.diario', '584249919901@s.whatsapp.net');
+    await run('1@g.us', '.diario', '584249919902@s.whatsapp.net');
+    assert.equal(calls.length, 3);
+    assert.ok(calls[1].respuestas_recientes_a_no_repetir.includes('La paz tiene un precio.'));
+    assert.notEqual(calls[0].perspectiva, calls[1].perspectiva);
+    assert.match(sent.at(-1).text, /La voluntad da forma al destino/);
+  } finally { globalThis.fetch = fetchOriginal; if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey; }
 });

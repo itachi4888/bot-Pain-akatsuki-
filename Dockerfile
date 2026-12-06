@@ -3,7 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
-COPY index.js gemini.js ./
+COPY index.js groq.js ./
 COPY media/ ./media/
 RUN mkdir -p /app/data && chown -R node:node /app
 USER node
