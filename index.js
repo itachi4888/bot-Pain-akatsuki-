@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { geminiText } from './gemini.js';
+import sharp from 'sharp';
 
 // Números internacionales sin + ni espacios. Las variables de entorno prevalecen.
 const BOT_NUMBER = process.env.BOT_NUMBER || '584244494407';
@@ -157,6 +158,10 @@ const menu = `╔══『 AKATSUKI 』══
 
 | .unirmeclan [nombre] / .salirclan — cambiar pertenencia
 
+| .emblemaclan [nombre] — responde a una imagen; líder: 100 Ryō
+
+| .reunion [nombre] — convocar como líder, Dueño o bot
+
 | *Dúos y combate*
 
 | .crearduo / .crear duo [nombre] — fundar dúo
@@ -205,10 +210,6 @@ const menu = `╔══『 AKATSUKI 』══
 
 | *Administración y Rango*
 
-| .subirrango / .bajarrango @usuario
-
-| .rango [E/D/C/B/A/S/S+] @usuario
-
 | .medalla @usuario [nombre] / .quitarmedalla @usuario [número]
 
 | .logro @usuario [descripción] / .quitarlogro @usuario [número]
@@ -243,6 +244,14 @@ const menu = `╔══『 AKATSUKI 』══
 
 | .crearclan / .eliminarclan [nombre] — administrar hasta 10 clanes
 
+| .reclutar @usuario [clan] — incorporar a un miembro
+
+| .asignarliderclan [clan] @usuario — nombrar líder
+
+| .subirrango / .bajarrango @usuario
+
+| .rango [E/D/C/B/A/S/S+] @usuario
+
 | .respaldo / .restaurar — copia de datos (Dueño o bot)
 ╚══════════════`;
 // Fichas breves; las relaciones y cargos pueden variar según la etapa de la historia.
@@ -270,7 +279,7 @@ function characterInfo(name) {
   return `『 ${full.toUpperCase()} 』\n◈ Origen: ${village}.\n◈ Anillo: ${ring}.\n◈ Compañero: ${partner}.\n◈ Especialidad: ${abilities}.\n— ${judgment}`;
 }
 const actionScope = new AsyncLocalStorage();
-const AI_ACTIONS = new Set(['pain','llegue','me','bienvenida','asignar','quitar','empezar','terminar','convocacion','expulsar','kick','sancion','merito','subirrango','bajarrango','rango','medalla','quitarmedalla','logro','quitarlogro','mision','completarmision','crearclan','eliminarclan','unirmeclan','salirclan','diario','trabajar','patrullar','donar','buyperdon','buytitulo','buyrango','crearduo','entrarduo','salirduo','crear','entrar','salir','invocarbijuu','invocar','sellar','duelo','aceptar','vigilancia','cazarrecompensas','evento']);
+const AI_ACTIONS = new Set(['pain','llegue','me','bienvenida','asignar','quitar','empezar','terminar','convocacion','expulsar','kick','sancion','merito','subirrango','bajarrango','rango','medalla','quitarmedalla','logro','quitarlogro','mision','completarmision','crearclan','eliminarclan','reclutar','asignarliderclan','emblemaclan','reunion','unirmeclan','salirclan','diario','trabajar','patrullar','donar','buyperdon','buytitulo','buyrango','crearduo','entrarduo','salirduo','crear','entrar','salir','invocarbijuu','invocar','sellar','duelo','aceptar','vigilancia','cazarrecompensas','evento']);
 async function actionComment(sock, text, mentions = []) {
   const ctx = actionScope.getStore();
   if (!ctx || !AI_ACTIONS.has(ctx.action) || !process.env.GEMINI_API_KEY || text === 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.') return '';
@@ -284,7 +293,7 @@ async function actionComment(sock, text, mentions = []) {
       ids.add(id);
       let role = '';
       for (const name of ROLES) if (members[name] && await same(sock, members[name], id)) { role = name; break; }
-      const alias = `ninja_${ids.size}`;
+      const alias = ['shinobi alfa', 'shinobi beta', 'shinobi gamma', 'shinobi delta'][ids.size - 1];
       result = result.replaceAll(tag(jid), alias).replaceAll(tag(id), alias);
       people.push({ identidad: alias, personaje: role || 'sin asignar', rango: profileOf(id).rango, tecnicas: techniques[role] || undefined });
     }
@@ -404,6 +413,45 @@ const BACKUP_MARKER = '『 RESPALDO AKATSUKI 』';
 const MAX_RESTORE_BYTES = 10 * 1024 * 1024;
 const stateFiles = { grupos: groups, miembros: members, disciplina: discipline, perfiles: profiles, clanes: clans, juegos: games };
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const MAX_EMBLEM_INPUT = 5 * 1024 * 1024;
+const MAX_EMBLEM_BYTES = 300 * 1024;
+function validEmblem(value) {
+  if (typeof value !== 'string' || !value.length || value.length > Math.ceil(MAX_EMBLEM_BYTES / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) return false;
+  const bytes = Buffer.from(value, 'base64');
+  return bytes.length <= MAX_EMBLEM_BYTES && bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff && bytes.at(-2) === 0xff && bytes.at(-1) === 0xd9;
+}
+function clanByName(value) {
+  const name = String(value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+  return Object.keys(clans).find(c => c.toLocaleLowerCase() === name);
+}
+async function clanLeader(sock, name, sender) {
+  return !!name && !!clans[name]?.lider && (await same(sock, clans[name].lider, sender)) && String(profileOf(sender).clan || '').toLocaleLowerCase() === name.toLocaleLowerCase();
+}
+async function removeOldClanLeadership(sock, jid, oldName, newName) {
+  const name = clanByName(oldName);
+  if (name && name !== newName && clans[name].lider && await same(sock, clans[name].lider, jid)) delete clans[name].lider;
+}
+async function getQuotedEmblem(sock, group, context, download) {
+  const quoted = contentOf(context.quotedMessage);
+  const image = quoted.imageMessage;
+  if (!context.stanzaId || !image || !['image/jpeg', 'image/png', 'image/webp'].includes(image.mimetype)) throw new Error('imagen inválida');
+  if (Number(image.fileLength || 0) > MAX_EMBLEM_INPUT) throw new Error('imagen demasiado grande');
+  const message = { key: { remoteJid: group, id: context.stanzaId, participant: context.participant, fromMe: await isBot(sock, context.participant) }, message: quoted };
+  const stream = await download(message, 'stream', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+  const parts = []; let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.length;
+    if (size > MAX_EMBLEM_INPUT) { stream.destroy?.(); throw new Error('imagen demasiado grande'); }
+    parts.push(chunk);
+  }
+  if (!size) throw new Error('imagen vacía');
+  const pipeline = sharp(Buffer.concat(parts), { limitInputPixels: 16000000, failOn: 'error', animated: false });
+  const metadata = await pipeline.metadata();
+  if (!['jpeg', 'png', 'webp'].includes(metadata.format) || !metadata.width || !metadata.height || metadata.width * metadata.height > 16000000 || (metadata.pages || 1) > 1) throw new Error('formato inválido');
+  const output = await pipeline.rotate().resize({ width: 640, height: 640, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 65 }).toBuffer();
+  if (output.length > MAX_EMBLEM_BYTES) throw new Error('emblema demasiado grande');
+  return output.toString('base64');
+}
 function validState(name, data) {
   if (!isObject(data) || Object.keys(data).some(key => ['__proto__', 'constructor', 'prototype'].includes(key))) return false;
   const values = Object.values(data);
@@ -422,7 +470,7 @@ function validState(name, data) {
   }
   if (name === 'clanes') {
     const names = Object.keys(data);
-    return names.length <= 10 && new Set(names.map(clan => clan.toLocaleLowerCase())).size === names.length && values.every(isObject);
+    return names.length <= 10 && new Set(names.map(clan => clan.toLocaleLowerCase())).size === names.length && values.every(c => isObject(c) && (c.lider === undefined || (typeof c.lider === 'string' && /^\d+@(s\.whatsapp\.net|lid)$/.test(c.lider))) && (c.emblema === undefined || validEmblem(c.emblema)));
   }
   return true;
 }
@@ -465,6 +513,15 @@ async function handleBackup(sock, msg, command, sender, context, download) {
     const chunks = []; let size = 0;
     for await (const chunk of stream) { size += chunk.length; if (size > MAX_RESTORE_BYTES) { stream.destroy?.(); throw new Error('El archivo supera el límite de 10 MB.'); } chunks.push(chunk); }
     const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (doc.fileName === 'clanes.json') {
+      if (!validState('clanes', data)) throw new Error('Datos de clanes inválidos');
+      for (const clan of Object.values(data)) if (clan.emblema) {
+        const picture = sharp(Buffer.from(clan.emblema, 'base64'), { limitInputPixels: 640 * 640, failOn: 'error' });
+        const info = await picture.metadata();
+        if (info.format !== 'jpeg' || !info.width || !info.height || info.width > 640 || info.height > 640) throw new Error('Emblema inválido');
+        await picture.stats();
+      }
+    }
     restoreData(doc.fileName, data);
     await send(sock, privateJid, `El archivo ${doc.fileName} ha sido restaurado. Mi voluntad sigue intacta.`);
   } catch { await send(sock, privateJid, 'No pude restaurar el archivo. Los datos actuales permanecen intactos.'); }
@@ -598,7 +655,7 @@ async function handleMessageInner(sock, msg, download = downloadMediaMessage) {
   if (!text.startsWith('.')) return;
   const initial = text.match(/^\.([\p{L}]+)/u);
   if (!initial) return;
-  const registered = new Set(['pain', 'menu', 'equipo', 'presentacion', 'presentar', 'akatsuki', 'info', 'llegue', 'me', 'rw', 'bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'profile', 'perfil', 'mision', 'misiones', 'completarmision', 'historial', 'reglas', 'quitarlogro', 'crearclan', 'eliminarclan', 'clanes', 'clan', 'unirmeclan', 'salirclan', 'top', 'jerarquia', 'respaldo', 'restaurar', 'diario', 'trabajar', 'patrullar', 'cartera', 'balance', 'donar', 'tienda', 'buyperdon', 'buytitulo', 'buyrango', 'crearduo', 'crear', 'entrarduo', 'entrar', 'salirduo', 'salir', 'duos', 'invocarbijuu', 'invocar', 'sellar', 'duelo', 'aceptar', 'cazarrecompensas', 'recompensas', 'vigilancia', 'grupos', 'apagar']);
+  const registered = new Set(['pain', 'menu', 'equipo', 'presentacion', 'presentar', 'akatsuki', 'info', 'llegue', 'me', 'rw', 'bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'profile', 'perfil', 'mision', 'misiones', 'completarmision', 'historial', 'reglas', 'quitarlogro', 'crearclan', 'eliminarclan', 'reclutar', 'asignarliderclan', 'emblemaclan', 'reunion', 'clanes', 'clan', 'unirmeclan', 'salirclan', 'top', 'jerarquia', 'respaldo', 'restaurar', 'diario', 'trabajar', 'patrullar', 'cartera', 'balance', 'donar', 'tienda', 'buyperdon', 'buytitulo', 'buyrango', 'crearduo', 'crear', 'entrarduo', 'entrar', 'salirduo', 'salir', 'duos', 'invocarbijuu', 'invocar', 'sellar', 'duelo', 'aceptar', 'cazarrecompensas', 'recompensas', 'vigilancia', 'grupos', 'apagar']);
   if (!registered.has(initial[1].toLowerCase())) {
     if (groups[group]?.active) await send(sock, group, 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.');
     return;
@@ -846,6 +903,54 @@ async function handleMessageInner(sock, msg, download = downloadMediaMessage) {
     storeProfile(senderId, p);
     return send(sock, group, `${tag(senderId)}, tu compra ha sido registrada. Saldo: ${p.ryo} Ryō.`, [senderId]);
   }
+  if (command === 'reclutar' || command === 'asignarliderclan') {
+    if (!leader) return send(sock, group, 'Solo el Dueño o el bot pueden dirigir el reclutamiento y nombrar líderes.');
+    if (!context.mentionedJid?.length) return send(sock, group, 'Menciona al miembro e indica el nombre del clan.');
+    const target = await resolveGroupSender(sock, group, context.mentionedJid[0], '');
+    const name = clanByName(argumentAfterMention(args, context));
+    if (!name) return send(sock, group, 'Ese clan no existe. Consulta .clanes.');
+    if (!target.endsWith('@s.whatsapp.net')) return send(sock, group, 'No puedo verificar la identidad del miembro.');
+    const profile = ensureProfile(target);
+    await removeOldClanLeadership(sock, target, profile.clan, name);
+    profile.clan = name;
+    if (command === 'asignarliderclan') clans[name].lider = target;
+    addHistory(profile, `${command === 'reclutar' ? 'Reclutado en' : 'Líder asignado de'} clan ${name}`);
+    profiles[target] = profile; saveTransaction({ clanes: clans, perfiles: profiles });
+    return send(sock, group, command === 'reclutar' ? `${tag(target)} ha sido incorporado al clan ${name}.` : `${tag(target)} ha sido designado líder del clan ${name}.`, [target]);
+  }
+  if (command === 'emblemaclan') {
+    const profile = ensureProfile(senderId);
+    const name = clanByName(args || profile.clan);
+    if (!name) return send(sock, group, 'Indica un clan válido o pertenece a uno antes de invocar este mandato.');
+    if (!leader && !await clanLeader(sock, name, senderId)) return send(sock, group, 'Solo el Dueño, el bot o el líder de este clan pueden cambiar su emblema.');
+    if (!leader && profile.ryo < 100) return send(sock, group, 'Necesitas 100 Ryō para establecer el emblema.');
+    let emblem;
+    try { emblem = await getQuotedEmblem(sock, group, context, download); }
+    catch { return send(sock, group, 'Responde a una imagen válida de hasta 5 MB. No se ha cobrado ningún Ryō.'); }
+    clans[name].emblema = emblem;
+    if (!leader) { profile.ryo -= 100; addHistory(profile, `Emblema del clan ${name}: 100 Ryō`); profiles[senderId] = profile; }
+    saveTransaction({ clanes: clans, perfiles: profiles });
+    return send(sock, group, `El emblema del clan ${name} ha sido establecido.${leader ? ' La voluntad del Líder no exige tributo.' : ` Tributo: 100 Ryō. Saldo: ${profile.ryo} Ryō.`}`);
+  }
+  if (command === 'reunion') {
+    const name = clanByName(args);
+    if (!name) return send(sock, group, 'Indica un clan válido para convocar la reunión.');
+    if (!leader && !await clanLeader(sock, name, senderId)) return send(sock, group, 'Solo el Dueño, el bot o el líder de este clan pueden convocarlo.');
+    let metadata;
+    try { metadata = await groupInfo(sock, group); } catch { return send(sock, group, 'No puedo verificar quiénes están presentes en este dominio.'); }
+    const membersOfClan = Object.entries(profiles).filter(([, p]) => clanByName(p.clan) === name).map(([jid]) => jid);
+    const present = [];
+    for (const participant of metadata.participants) {
+      let belongs = false;
+      for (const jid of membersOfClan) {
+        for (const id of [participant.id, participant.lid, participant.phoneNumber]) if (await same(sock, id, jid)) { belongs = true; break; }
+        if (belongs) break;
+      }
+      if (belongs && participant.id) present.push(participant.id);
+    }
+    const mentions = [...new Set(present)];
+    return send(sock, group, `『 REUNIÓN DEL CLAN ${name} 』\nLa reunión es urgente. Los miembros presentes acudirán ante mi voluntad.${mentions.length ? `\n\n${mentions.map(tag).join(' ')}` : '\nNingún miembro del clan está presente en este dominio.'}`, mentions);
+  }
   if (command === 'crearclan') {
     if (!leader) return send(sock, group, 'No tienes autoridad para fundar un clan.');
     const name = args.replace(/\s+/g, ' ').trim();
@@ -869,7 +974,14 @@ async function handleMessageInner(sock, msg, download = downloadMediaMessage) {
     if (!name) return send(sock, group, 'Ese clan no existe. Consulta .clanes.');
     const people = Object.entries(profiles).filter(([, p]) => typeof p.clan === 'string' && p.clan.toLocaleLowerCase() === name.toLocaleLowerCase()).map(([jid]) => jid);
     const listing = people.length ? people.map(jid => `• ${tag(jid)}`).join('\n') : '• Ninguno';
-    return send(sock, group, `『 CLAN ${name} 』\n◈ Miembros: ${people.length}\n${listing}`, people);
+    const chief = clans[name].lider;
+    const text = `『 CLAN ${name} 』\n◈ Líder: ${chief ? tag(chief) : 'Sin asignar'}\n◈ Miembros: ${people.length}\n${listing}`;
+    const mentions = [...new Set([...people, ...(chief ? [chief] : [])])];
+    if (validEmblem(clans[name].emblema)) {
+      try { return await sock.sendMessage(group, { image: Buffer.from(clans[name].emblema, 'base64'), caption: text, mentions }); }
+      catch { /* El expediente textual permanece disponible. */ }
+    }
+    return send(sock, group, text, mentions);
   }
   if (command === 'unirmeclan') {
     const name = Object.keys(clans).find(c => c.toLocaleLowerCase() === args.replace(/\s+/g, ' ').trim().toLocaleLowerCase());
@@ -882,7 +994,8 @@ async function handleMessageInner(sock, msg, download = downloadMediaMessage) {
   if (command === 'salirclan' && !args) {
     const profile = ensureProfile(senderId);
     if (!profile.clan) return send(sock, group, 'No perteneces a ningún clan.');
-    const previous = profile.clan; delete profile.clan; addHistory(profile, `Salida del clan ${previous}`); storeProfile(senderId, profile);
+    const previous = profile.clan; await removeOldClanLeadership(sock, senderId, previous, '');
+    delete profile.clan; addHistory(profile, `Salida del clan ${previous}`); profiles[senderId] = profile; saveTransaction({ clanes: clans, perfiles: profiles });
     return send(sock, group, `${tag(senderId)} ha abandonado el clan ${previous}. Las decisiones tienen consecuencias.`, [senderId]);
   }
   if (command === 'eliminarclan') {
@@ -923,6 +1036,7 @@ async function handleMessageInner(sock, msg, download = downloadMediaMessage) {
   }
   const adminCommands = ['bienvenida', 'asignar', 'quitar', 'empezar', 'terminar', 'convocacion', 'expulsar', 'kick', 'sancion', 'merito', 'subirrango', 'bajarrango', 'rango', 'medalla', 'quitarmedalla', 'logro', 'mision', 'completarmision', 'quitarlogro', 'vigilancia', 'cazarrecompensas'];
   if (!adminCommands.includes(command)) return;
+  if (['rango', 'subirrango', 'bajarrango'].includes(command) && !leader) return send(sock, group, 'Solo el Dueño o el bot pueden modificar rangos manualmente.');
   let authorized = leader || await isAuthorized(sock, sender) || await isAuthorized(sock, msg.key.participant);
   if (!authorized) {
     try { authorized = await senderIsGroupAdmin(sock, group, sender, msg.key.participant); }
