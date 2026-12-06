@@ -977,7 +977,7 @@ test('los comandos institucionales y de consulta no pasan por Groq', async () =>
     assert.equal(calls, 0);
     await run('1@g.us', '.liderpain Pain-sama, ¿tú comprendes?', target);
     assert.match(sent.at(-1).text, /Para ti soy Líder Pain o Pain-sama/);
-    assert.equal(calls, 1);
+    assert.equal(calls, 3);
   } finally { globalThis.fetch = fetchOriginal; if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey; }
 });
 
@@ -1128,8 +1128,11 @@ test('Groq utiliza la API oficial y descarta respuestas incompletas', async () =
     assert.equal(result, 'El dolor enseña.');
     assert.equal(request.url, 'https://api.groq.com/openai/v1/chat/completions');
     assert.equal(request.opts.headers.authorization, 'Bearer gsk_test');
-    assert.equal(request.body.model, 'llama-3.3-70b-versatile');
+    assert.equal(request.body.model, 'openai/gpt-oss-120b');
     assert.equal(request.body.messages[0].role, 'system');
+    assert.equal(request.body.reasoning_effort, 'low');
+    assert.equal(request.body.reasoning_format, 'hidden');
+    assert.equal(request.body.max_completion_tokens, 1024);
     assert.equal(await groqText({ tipo: 'conversacion' }, { fetcher: async () => ({ ok: true, json: async () => ({ choices: [{ finish_reason: 'length', message: { content: 'Texto incompleto' } }] }) }) }), '');
   } finally { if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey; }
 });
@@ -1167,7 +1170,7 @@ test('emblema comprueba datos reales, límite de descarga y autor de la cita', a
   } finally { await run('1@g.us', '.eliminarclan Escudo', owner); }
 });
 
-test('Groq intenta el modelo alternativo solo ante 429, sin exponer la clave', async () => {
+test('Groq intenta el modelo alternativo ante 429, sin exponer la clave', async () => {
   const { groqText } = await import('../groq.js');
   const oldKey = process.env.GROQ_API_KEY, key = 'gsk_secret_test';
   const logs = [], calls = [], logger = { error: message => logs.push(message) };
@@ -1179,10 +1182,10 @@ test('Groq intenta el modelo alternativo solo ante 429, sin exponer la clave', a
       return { ok: true, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: 'El dolor enseña.' } }] }) };
     } });
     assert.equal(response, 'El dolor enseña.');
-    assert.deepEqual(calls, ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant']);
+    assert.deepEqual(calls, ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
     assert.match(logs.join(' '), /HTTP 429.*rate_limit_exceeded/);
     assert.ok(!logs.join(' ').includes(key));
-    for (const status of [401, 403, 500]) {
+    for (const status of [401]) {
       let count = 0;
       assert.equal(await groqText({ tipo: 'conversacion' }, { logger, fetcher: async () => { count++; return { ok: false, status, json: async () => ({ error: { message: 'fallo' } }) }; } }), '');
       assert.equal(count, 1);
@@ -1279,4 +1282,69 @@ test('comentarios de acción repetidos se sustituyen usando el historial recient
     assert.notEqual(calls[0].perspectiva, calls[1].perspectiva);
     assert.match(sent.at(-1).text, /La voluntad da forma al destino/);
   } finally { globalThis.fetch = fetchOriginal; if (oldKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldKey; }
+});
+
+test('Groq usa respaldo GPT-OSS ante 404 y oculta razonamiento', async () => {
+  const { groqText } = await import('../groq.js');
+  const old = process.env.GROQ_API_KEY; process.env.GROQ_API_KEY = 'gsk_test';
+  const calls = [];
+  try {
+    const result = await groqText({ tipo: 'conversacion' }, { logger: { error() {} }, fetcher: async (url, opts) => {
+      const body = JSON.parse(opts.body); calls.push({ url, body });
+      if (calls.length === 1) return { ok: false, status: 404, json: async () => ({ error: { code: 'model_not_found' } }) };
+      return { ok: true, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: '<think>razonamiento privado</think>La paz exige disciplina.' } }] }) };
+    } });
+    assert.equal(result, 'La paz exige disciplina.');
+    assert.deepEqual(calls.map(c => c.body.model), ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
+    assert.equal(calls[1].body.reasoning_effort, 'low');
+    assert.equal(calls[1].body.reasoning_format, 'hidden');
+  } finally { if (old === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = old; }
+});
+
+test('Groq consulta modelos activos cuando fallan ambos y elige el primer chat reconocido', async () => {
+  const { groqText } = await import('../groq.js');
+  const old = process.env.GROQ_API_KEY; process.env.GROQ_API_KEY = 'gsk_test';
+  const calls = [];
+  try {
+    const result = await groqText({ tipo: 'conversacion' }, { logger: { error() {} }, fetcher: async (url, opts) => {
+      calls.push({ url, opts });
+      assert.equal(opts.headers.authorization, 'Bearer gsk_test');
+      if (opts.method === 'GET') return { ok: true, json: async () => ({ data: [
+        { id: 'whisper-large-v3', active: true }, { id: 'meta-llama/llama-prompt-guard-2-22m', active: true },
+        { id: 'qwen/qwen-inactivo', active: false }, { id: 'openai/gpt-oss-120b', active: true },
+        { id: 'qwen/qwen3.8-27b', active: true }, { id: 'llama-later', active: true }
+      ] }) };
+      const body = JSON.parse(opts.body);
+      if (body.model !== 'qwen/qwen3.8-27b') return { ok: false, status: 404, json: async () => ({ error: { code: 'model_not_found' } }) };
+      assert.equal(body.reasoning_effort, undefined);
+      return { ok: true, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: 'La voluntad prevalece.' } }] }) };
+    } });
+    assert.equal(result, 'La voluntad prevalece.');
+    assert.equal(calls.length, 4);
+    assert.equal(calls[2].url, 'https://api.groq.com/openai/v1/models');
+    assert.equal(calls[2].opts.method, 'GET');
+    assert.equal(JSON.parse(calls[3].opts.body).model, 'qwen/qwen3.8-27b');
+  } finally { if (old === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = old; }
+});
+
+test('Groq no usa modelos incompatibles y respeta el tiempo total al descubrir', async () => {
+  const { groqText } = await import('../groq.js');
+  const old = process.env.GROQ_API_KEY; process.env.GROQ_API_KEY = 'gsk_test';
+  const logger = { error() {} };
+  try {
+    let calls = [];
+    const result = await groqText({ tipo: 'conversacion' }, { logger, fetcher: async (url, opts) => {
+      calls.push(opts.method);
+      if (opts.method === 'GET') return { ok: true, json: async () => ({ data: [{ id: 'unknown-model' }, { id: 'whisper-large-v3' }] }) };
+      return { ok: false, status: 503, json: async () => ({}) };
+    } });
+    assert.equal(result, ''); assert.deepEqual(calls, ['POST', 'POST', 'GET']);
+    calls = [];
+    assert.equal(await groqText({ tipo: 'conversacion' }, { logger, timeoutMs: 15, fetcher: async (_url, opts) => {
+      calls.push(opts.method);
+      if (opts.method === 'GET') return new Promise(() => {});
+      return { ok: false, status: 429, json: async () => ({}) };
+    } }), '');
+    assert.deepEqual(calls, ['POST', 'POST', 'GET']);
+  } finally { if (old === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = old; }
 });
