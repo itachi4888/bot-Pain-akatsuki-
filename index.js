@@ -3,14 +3,19 @@ import pino from 'pino';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
 // Números internacionales sin + ni espacios. Las variables de entorno prevalecen.
 const BOT_NUMBER = process.env.BOT_NUMBER || '584244494407';
 const OWNER_NUMBER = process.env.OWNER_NUMBER || '584247771355';
 const DATA_DIR = path.resolve(process.env.DATA_DIR || './data');
 const AUTH_DIR = path.resolve(process.env.AUTH_DIR || path.join(DATA_DIR, 'auth'));
-const MENU_IMAGE = './media/pain_menu.jpg';
-const SPEECH_AUDIO = './media/pain_akatsuki.mp3';
+const MEDIA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'media');
+const MENU_IMAGE = path.join(MEDIA_DIR, 'pain_menu.jpg');
+const SPEECH_AUDIO = path.join(MEDIA_DIR, 'pain_akatsuki.mp3');
+const runFile = promisify(execFile);
 const SPEECH_AUDIO_URL = 'https://www.myinstants.com/media/sounds/tmpfrnrbdpw.mp3';
 const MAIN_ROLES = ['Itachi', 'Konan', 'Kisame', 'Deidara', 'Sasori', 'Hidan', 'Kakuzu', 'Obito', 'Zetsu', 'Orochimaru'];
 const EXTRA_ROLES = ['Madara', 'Sasuke', 'Nagato'];
@@ -127,56 +132,107 @@ function extraRoster() {
 const menu = `╔══『 AKATSUKI 』══
 | *El dolor conduce a la paz.*
 | *Identidad y Perfil*
+
 | .profile / .perfil [@usuario] — expediente ninja
+
 | .historial [@usuario] — disciplina
+
 | .top / .jerarquia — clasificación ninja
+
 | .llegue / .me retiro — presencia o retirada
+
 | *Clanes*
+
 | .clanes / .clan [nombre] — consultar clanes
+
 | .unirmeclan [nombre] / .salirclan — cambiar pertenencia
+
 | *Dúos y combate*
+
 | .crearduo / .crear duo [nombre] — fundar dúo
+
 | .entrarduo / .entrar duo [nombre] — unirse
+
 | .salirduo / .salir duo — abandonar
+
 | .duos — consultar dúos
+
 | .sellar — intentar capturar el Bijuu
+
 | .duelo @usuario [cantidad] / .aceptar — combatir
+
 | .recompensas — consultar el mercado negro
+
 | *Misiones e Información*
+
 | .misiones — misiones activas
+
 | .reglas — leyes de Akatsuki
+
 | .menu — consultar el menú
+
 | .equipo — consultar los puestos
+
 | .presentacion / .presentar / .akatsuki — presentación
+
 | .info [personaje] — consultar una ficha
+
 | .rw [texto] — recibir mi respuesta
+
 | *Economía ninja*
+
 | .cartera / .balance [@usuario] — consultar Ryō
+
 | .diario — 75 Ryō cada 24 horas
+
 | .trabajar / .patrullar — 15 Ryō cada 8 horas
+
 | .donar @usuario [cantidad] — transferir Ryō
+
 | .tienda — consultar artículos
+
 | .buyperdon / .buytitulo [texto] / .buyrango — comprar
+
 | *Administración y Rango*
+
 | .subirrango / .bajarrango @usuario
+
 | .rango [E/D/C/B/A/S/S+] @usuario
+
 | .medalla @usuario [nombre] / .quitarmedalla @usuario [número]
+
 | .logro @usuario [descripción] / .quitarlogro @usuario [número]
+
 | .mision @usuario [descripción] / .completarmision @usuario
+
 | .asignar [personaje] @usuario / .quitar [personaje]
+
 | .bienvenida — controlar entradas y salidas
+
 | .vigilancia — controlar antienlaces
+
 | .cazarrecompensas @usuario [cantidad] — fijar recompensa
+
 | .empezar reunion / .terminar reunion
+
 | .convocacion — convocar al grupo
+
 | .expulsar / .kick / .expulsar de akatsuki @usuario
+
 | *Disciplina*
+
 | .sancion / .merito / .quitar sancion @usuario
+
 | *Solo el Dueño o el bot*
+
 | .pain — activar o desactivar el grupo
+
 | .invocarbijuu / .invocar bijuu — invocar una bestia
+
 | .grupos / .apagar [número] — control remoto
+
 | .crearclan / .eliminarclan [nombre] — administrar clanes (Dueño o bot)
+
 | .respaldo / .restaurar — copia de datos (Dueño o bot)
 ╚══════════════`;
 // Fichas breves; las relaciones y cargos pueden variar según la etapa de la historia.
@@ -376,6 +432,20 @@ async function handleBackup(sock, msg, command, sender, context, download) {
   } catch { await send(sock, privateJid, 'No pude restaurar el archivo. Los datos actuales permanecen intactos.'); }
 }
 const BIJUUS = ['Ichibi — Shukaku', 'Nibi — Matatabi', 'Sanbi — Isobu', 'Yonbi — Son Gokū', 'Gobi — Kokuō', 'Rokubi — Saiken', 'Nanabi — Chōmei', 'Hachibi — Gyūki', 'Kyūbi — Kurama'];
+const BIJUU_IMAGES = ['1-shukaku.jpg', '2-matatabi.jpg', '3-isobu.jpg', '4-son-goku.jpg', '5-kokuo.jpg', '6-saiken.jpg', '7-chomei.jpg', '8-gyuki.jpg', '9-kurama.jpg'];
+
+// El MP3 no debe etiquetarse como MP4 sin convertirlo: algunos clientes no lo reproducen.
+async function speechAudio() {
+  const local = process.env.SPEECH_AUDIO_PATH ? path.resolve(process.env.SPEECH_AUDIO_PATH) : SPEECH_AUDIO;
+  if (process.env.SPEECH_AUDIO_PATH && !existsSync(local)) throw new Error('No existe el archivo indicado en SPEECH_AUDIO_PATH.');
+  const source = existsSync(local) ? local : SPEECH_AUDIO_URL;
+  const { stdout } = await runFile(process.env.FFMPEG_PATH || 'ffmpeg', [
+    '-nostdin', '-v', 'error', '-rw_timeout', '15000000', '-i', source,
+    '-vn', '-c:a', 'aac', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'
+  ], { encoding: 'buffer', maxBuffer: 20 * 1024 * 1024, timeout: 30000 });
+  if (!stdout.length) throw new Error('El audio convertido está vacío.');
+  return stdout;
+}
 async function duoOf(sock, jid) {
   for (const [name, duo] of Object.entries(games.duos)) for (const member of duo.miembros) if (await same(sock, member, jid)) return { name, duo };
   return null;
@@ -522,7 +592,10 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
   ensureProfile(senderId);
   if ((command === 'me' && !/^retiro$/i.test(args)) || (['empezar', 'terminar'].includes(command) && !/^reunion$/i.test(args))) return send(sock, group, 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.');
   if (command === 'menu' && !args) {
-    if (existsSync(MENU_IMAGE)) return sock.sendMessage(group, { image: { url: MENU_IMAGE }, caption: menu });
+    if (existsSync(MENU_IMAGE)) {
+      try { return await sock.sendMessage(group, { image: { url: MENU_IMAGE }, caption: menu }); }
+      catch (err) { console.error('No se pudo enviar la imagen del menú:', err.message); }
+    }
     return send(sock, group, menu);
   }
   if (command === 'equipo' && !args) return send(sock, group, `『 AKATSUKI 』\n${roster()}\n\n${extraRoster()}`, rosterMentions());
@@ -530,9 +603,9 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     const roles = members.Obito ? [...PRESENTATION_ROLES, 'Obito'] : PRESENTATION_ROLES;
     await send(sock, group, `*Akatsuki se ha reunido...*\n\n${roster(roles)}\n\n${extraRoster()}`, rosterMentions([...roles, ...EXTRA_ROLES]));
     try {
-      const audio = existsSync(SPEECH_AUDIO) ? SPEECH_AUDIO : SPEECH_AUDIO_URL;
-      await sock.sendMessage(group, { audio: { url: audio }, mimetype: 'audio/mp4', ptt: true });
-    } catch { /* Si el audio no está disponible, la presentación ya fue enviada. */ }
+      const audio = await speechAudio();
+      await sock.sendMessage(group, { audio, mimetype: 'audio/mp4', ptt: true });
+    } catch (err) { console.error('No se pudo preparar o enviar el audio de Akatsuki:', err.message); }
     return;
   }
   if (command === 'info') return send(sock, group, characterInfo(args));
@@ -578,7 +651,13 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     if (games.bijuus[group]) return send(sock, group, 'Ya existe una bestia activa en este dominio.');
     const colas = Math.floor(Math.random() * 9) + 1;
     games.bijuus[group] = { colas, nombre: BIJUUS[colas - 1], recompensa: colas * 200 }; save('juegos', games);
-    return send(sock, group, `『 BIJUU 』\n◈ ${BIJUUS[colas - 1]} — ${colas} cola(s).\n◈ Peligro: ${colas}/9.\n◈ Recompensa: ${colas * 200} Ryō.\nAcercaos solo si aceptáis el dolor.`);
+    const caption = `『 APARICIÓN DE UN BIJŪ 』\n\n*${BIJUUS[colas - 1]}*\n\nColas: ${colas}\nPeligro: ${colas}/9\nRecompensa: ${colas * 200} Ryō\n\nUsa .sellar para enfrentar a la bestia.\nAcercaos solo si aceptáis el dolor.`;
+    const image = path.join(MEDIA_DIR, 'bijuus', BIJUU_IMAGES[colas - 1]);
+    if (existsSync(image)) {
+      try { return await sock.sendMessage(group, { image: { url: image }, caption }); }
+      catch (err) { console.error('No se pudo enviar la imagen del Bijū:', err.message); }
+    }
+    return send(sock, group, caption);
   }
   if (command === 'sellar' && !args) {
     const bijuu = games.bijuus[group];
@@ -934,14 +1013,16 @@ function acceptUpsert(msg, type, now = Date.now()) {
   return true;
 }
 let retries = 0;
-async function connect() {
-  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+async function connect(deps = {}) {
+  const { loadAuth = useMultiFileAuthState, fetchVersion = fetchLatestBaileysVersion, createSocket = makeWASocket, schedule = setTimeout } = deps;
+  const { state, saveCreds } = await loadAuth(AUTH_DIR);
   let version;
-  try { ({ version } = await fetchLatestBaileysVersion()); } catch { /* Baileys usará su versión predeterminada. */ }
-  const sock = makeWASocket({ auth: state, logger, ...(version ? { version } : {}), browser: ['Ubuntu', 'Chrome', '120.0.0'], syncFullHistory: false, markOnlineOnConnect: false });
+  try { ({ version } = await fetchVersion()); } catch { /* Baileys usará su versión predeterminada. */ }
+  const sock = createSocket({ auth: state, logger, ...(version ? { version } : {}), browser: ['Ubuntu', 'Chrome', '120.0.0'], syncFullHistory: false, markOnlineOnConnect: false });
   sock.ev.on('creds.update', saveCreds);
-  let pairingRequested = false;
+  let pairingRequested = false, closed = false;
   sock.ev.on('connection.update', async update => {
+    if (closed) return;
     if (update.qr && !state.creds.registered && !pairingRequested) {
       pairingRequested = true;
       try {
@@ -951,17 +1032,19 @@ async function connect() {
     }
     if (update.connection === 'open') { retries = 0; console.log('Conexión de WhatsApp establecida.'); }
     if (update.connection === 'close') {
+      closed = true;
       const status = update.lastDisconnect?.error?.output?.statusCode;
       if (status === DisconnectReason.loggedOut) { console.error('Sesión cerrada. Elimina DATA_DIR/auth y vuelve a vincular.'); return; }
       const delay = Math.min(1000 * 2 ** Math.min(retries++, 6), 60000);
       console.error(`Conexión interrumpida (${status || 'red'}). Reconexión en ${delay / 1000} s.`);
-      setTimeout(() => connect().catch(err => { console.error('Error de conexión:', err.message); process.exit(1); }), delay);
+      schedule(() => connect(deps).catch(err => { console.error('Error de conexión:', err.message); process.exit(1); }), delay);
     }
   });
   sock.ev.on('messages.upsert', ({ messages, type }) => {
     for (const msg of messages) if (acceptUpsert(msg, type)) enqueue(() => handleMessage(sock, msg));
   });
   sock.ev.on('group-participants.update', update => enqueue(() => handleParticipants(sock, update)));
+  return sock;
 }
 function startHttpServer(port = Number(process.env.PORT || 10000)) {
   const server = http.createServer((_req, res) => {
@@ -971,7 +1054,7 @@ function startHttpServer(port = Number(process.env.PORT || 10000)) {
   server.listen(port, '0.0.0.0');
   return server;
 }
-export { handleMessage, handleParticipants, startHttpServer, acceptUpsert, WARNING };
+export { handleMessage, handleParticipants, startHttpServer, acceptUpsert, connect, WARNING };
 if (process.env.NODE_ENV !== 'test') {
   startHttpServer();
   connect().catch(err => { console.error('No se pudo iniciar:', err.message); process.exit(1); });
