@@ -6,6 +6,8 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { geminiText } from './gemini.js';
 
 // Números internacionales sin + ni espacios. Las variables de entorno prevalecen.
 const BOT_NUMBER = process.env.BOT_NUMBER || '584244494407';
@@ -131,6 +133,14 @@ function extraRoster() {
 }
 const menu = `╔══『 AKATSUKI 』══
 | *El dolor conduce a la paz.*
+| *Conversación con el Líder*
+
+| .lider pain [texto] / .liderpain [texto]
+
+| .pain-sama [texto] — hablar con Pain
+
+| También puedes responder a un mensaje del bot.
+
 | *Identidad y Perfil*
 
 | .profile / .perfil [@usuario] — expediente ninja
@@ -185,7 +195,7 @@ const menu = `╔══『 AKATSUKI 』══
 
 | .diario — 75 Ryō cada 24 horas
 
-| .trabajar / .patrullar — 15 Ryō cada 8 horas
+| .trabajar / .patrullar — 15 Ryō; con clan 20 Ryō cada 8 horas
 
 | .donar @usuario [cantidad] — transferir Ryō
 
@@ -231,7 +241,7 @@ const menu = `╔══『 AKATSUKI 』══
 
 | .grupos / .apagar [número] — control remoto
 
-| .crearclan / .eliminarclan [nombre] — administrar clanes (Dueño o bot)
+| .crearclan / .eliminarclan [nombre] — administrar hasta 10 clanes
 
 | .respaldo / .restaurar — copia de datos (Dueño o bot)
 ╚══════════════`;
@@ -259,7 +269,35 @@ function characterInfo(name) {
   const [full, village, ring, partner, abilities, judgment] = entry;
   return `『 ${full.toUpperCase()} 』\n◈ Origen: ${village}.\n◈ Anillo: ${ring}.\n◈ Compañero: ${partner}.\n◈ Especialidad: ${abilities}.\n— ${judgment}`;
 }
-async function send(sock, group, text, mentions = []) { await sock.sendMessage(group, { text, mentions }); }
+const actionScope = new AsyncLocalStorage();
+const AI_ACTIONS = new Set(['pain','llegue','me','bienvenida','asignar','quitar','empezar','terminar','convocacion','expulsar','kick','sancion','merito','subirrango','bajarrango','rango','medalla','quitarmedalla','logro','quitarlogro','mision','completarmision','crearclan','eliminarclan','unirmeclan','salirclan','diario','trabajar','patrullar','donar','buyperdon','buytitulo','buyrango','crearduo','entrarduo','salirduo','crear','entrar','salir','invocarbijuu','invocar','sellar','duelo','aceptar','vigilancia','cazarrecompensas','evento']);
+async function actionComment(sock, text, mentions = []) {
+  const ctx = actionScope.getStore();
+  if (!ctx || !AI_ACTIONS.has(ctx.action) || !process.env.GEMINI_API_KEY || text === 'Desconozco ese jutsu barato que no tiene ningún fundamento. Escribe .menu para conocer tu lugar.') return '';
+  try {
+    const techniques = { Itachi: 'Amaterasu, Tsukuyomi, Sharingan', Kisame: 'Samehada, técnicas de agua', Konan: 'danzas y técnicas de papel', Deidara: 'arcilla explosiva', Sasori: 'marionetas y veneno', Kakuzu: 'Jiongu e hilos', Hidan: 'guadaña y ritual de Jashin', Orochimaru: 'serpientes y técnicas prohibidas', Zetsu: 'esporas e infiltración', Obito: 'Kamui y Sharingan', Madara: 'Susanoo y técnicas de fuego', Sasuke: 'Sharingan, Chidori y Amaterasu', Nagato: 'Rinnegan y Camino Deva' };
+    const people = [], ids = new Set();
+    let result = text;
+    for (const jid of [ctx.sender, ...mentions].filter(Boolean)) {
+      const id = await canonical(sock, jid);
+      if (ids.has(id) || ids.size >= 4) continue;
+      ids.add(id);
+      let role = '';
+      for (const name of ROLES) if (members[name] && await same(sock, members[name], id)) { role = name; break; }
+      const alias = `ninja_${ids.size}`;
+      result = result.replaceAll(tag(jid), alias).replaceAll(tag(id), alias);
+      people.push({ identidad: alias, personaje: role || 'sin asignar', rango: profileOf(id).rango, tecnicas: techniques[role] || undefined });
+    }
+    return geminiText({ tipo: 'accion', instruccion: ctx.action === 'sellar' || ctx.action === 'aceptar' || ctx.action === 'duelo' ? 'Narra brevemente de forma cinematográfica solo lo que permite el resultado; no alteres el resultado.' : 'Añade un breve comentario filosófico sin cambiar el resultado.', accion: ctx.action, resultado: result.replace(/@\d+/g, 'ninja').slice(0, 1200), bestia: ctx.bijuu || undefined, participantes: people });
+  } catch { return ''; }
+}
+async function withActionComment(sock, text, mentions) {
+  const comment = await actionComment(sock, text, mentions);
+  if (!comment) return text;
+  if (text.endsWith(WARNING)) return text.slice(0, -WARNING.length) + comment + '\n' + WARNING;
+  return `${text}\n\n${comment}`;
+}
+async function send(sock, group, text, mentions = []) { await sock.sendMessage(group, { text: await withActionComment(sock, text, mentions), mentions }); }
 async function groupInfo(sock, group) { return sock.groupMetadata(group); }
 async function participantIdentity(sock, p) { return canonical(sock, p.phoneNumber || p.id); }
 async function findGroupParticipant(sock, metadata, ...jids) {
@@ -384,7 +422,7 @@ function validState(name, data) {
   }
   if (name === 'clanes') {
     const names = Object.keys(data);
-    return names.length <= 3 && new Set(names.map(clan => clan.toLocaleLowerCase())).size === names.length && values.every(isObject);
+    return names.length <= 10 && new Set(names.map(clan => clan.toLocaleLowerCase())).size === names.length && values.every(isObject);
   }
   return true;
 }
@@ -508,10 +546,38 @@ async function watchMessage(sock, msg, text) {
   const prefix = deleted ? 'La difusión de invitaciones ajenas quebranta nuestra voluntad.\n' : 'No pude borrar la invitación; la vigilancia ha registrado la falta.\n';
   const profile = ensureProfile(target);
   addHistory(profile, `Vigilancia: sanción por invitación externa en ${group}`); storeProfile(target, profile);
-  await applySanction(sock, group, target, prefix, true);
+  await actionScope.run({ action: 'evento', sender: target }, () => applySanction(sock, group, target, prefix, true));
   return true;
 }
+// Memoria corta por usuario y grupo; no se comparte entre conversaciones ni se persiste.
+const conversationMemory = new Map();
+async function converse(sock, group, sender, input) {
+  if (!sender) return;
+  const text = String(input || '').trim().slice(0, 800);
+  if (!text) return actionScope.run(null, () => send(sock, group, 'Habla con claridad. Mi tiempo no es infinito.'));
+  const identity = await canonical(sock, sender), profile = profileOf(identity);
+  const duo = await duoOf(sock, identity);
+  const key = `${group}|${identity}`, now = Date.now();
+  const existing = conversationMemory.get(key);
+  const history = existing && now - existing.time < 30 * 60 * 1000 ? existing.turns : [];
+  const disrespect = /\b(?:imb[eé]cil|idiota|est[uú]pido|mierda|pendejo|maldito|cabron|cabr[oó]n|puto|puta|in[uú]til)\b/iu.test(text);
+  const title = /\b(?:l[ií]der\s+pain|pain[ -]sama)\b/iu.test(text);
+  const informal = /(?<![\p{L}\p{N}_])(?:t[uú]|tuyo|tuya|tus|tienes|puedes|quieres|sabes|eres|dime|haz)(?![\p{L}\p{N}_])/iu.test(text);
+  const correction = disrespect ? 'Tu insolencia no quedará impune. Puedo imponer una sanción o degradar tu rango; mi autoridad en Akatsuki es absoluta.' : (!title || informal) ? 'Para ti soy Líder Pain o Pain-sama. Respetar a tus superiores es un principio de Akatsuki.' : '';
+  const response = await geminiText({ tipo: 'conversacion', mensaje: text, perfil: { rango: profile.rango, clan: profile.clan || null, duo: duo?.name || null, personaje: await roleName(sock, identity), historial: (profile.historial || []).slice(-5).map(h => String(h.accion).slice(0, 180)) }, charla_reciente: history });
+  const answer = [correction, response || 'Escucho tus palabras. Recuerda que toda decisión conduce a sus consecuencias.'].filter(Boolean).join('\n\n');
+  conversationMemory.delete(key); conversationMemory.set(key, { time: now, turns: [...history, { usuario: text, pain: answer.slice(0, 1000) }].slice(-5) });
+  while (conversationMemory.size > 200) conversationMemory.delete(conversationMemory.keys().next().value);
+  return actionScope.run(null, () => send(sock, group, answer));
+}
 async function handleMessage(sock, msg, download = downloadMediaMessage) {
+  const raw = extract(msg.message || {}).text.trim();
+  const action = raw.match(/^\.([\p{L}]+)/u)?.[1]?.toLowerCase();
+  const sender = msg.key.fromMe ? (sock.user?.id || botJid) : (msg.key.participantAlt || msg.key.participant || msg.key.remoteJidAlt || msg.key.remoteJid);
+  const bijuu = games.bijuus[msg.key.remoteJid]?.nombre;
+  return actionScope.run({ action, sender, bijuu }, () => handleMessageInner(sock, msg, download));
+}
+async function handleMessageInner(sock, msg, download = downloadMediaMessage) {
   const group = msg.key.remoteJid;
   const isGroup = group?.endsWith('@g.us');
   const isPrivate = group?.endsWith('@s.whatsapp.net') || group?.endsWith('@lid');
@@ -524,6 +590,11 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
   if (isGroup && groups[group]?.active && resolvedSender) ensureProfile(resolvedSender);
   const { text, context } = extract(msg.message);
   if (isGroup && groups[group]?.active && await watchMessage(sock, msg, text)) return;
+  const direct = text.trim().match(/^\.(?:lider\s+pain|liderpain|pain-sama)(?:\s+([\s\S]*))?$/iu);
+  const quotedBot = isGroup && !msg.key.fromMe && context.stanzaId && context.quotedMessage && await isBot(sock, context.participant);
+  if (isGroup && groups[group]?.active && !msg.key.fromMe && (direct || (!text.startsWith('.') && quotedBot && text.trim()))) {
+    return converse(sock, group, resolvedSender, direct ? (direct[1] || '') : text);
+  }
   if (!text.startsWith('.')) return;
   const initial = text.match(/^\.([\p{L}]+)/u);
   if (!initial) return;
@@ -654,7 +725,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     const caption = `『 APARICIÓN DE UN BIJŪ 』\n\n*${BIJUUS[colas - 1]}*\n\nColas: ${colas}\nPeligro: ${colas}/9\nRecompensa: ${colas * 200} Ryō\n\nUsa .sellar para enfrentar a la bestia.\nAcercaos solo si aceptáis el dolor.`;
     const image = path.join(MEDIA_DIR, 'bijuus', BIJUU_IMAGES[colas - 1]);
     if (existsSync(image)) {
-      try { return await sock.sendMessage(group, { image: { url: image }, caption }); }
+      try { return await sock.sendMessage(group, { image: { url: image }, caption: await withActionComment(sock, caption, []) }); }
       catch (err) { console.error('No se pudo enviar la imagen del Bijū:', err.message); }
     }
     return send(sock, group, caption);
@@ -740,13 +811,14 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     const daily = command === 'diario';
     const field = daily ? 'ultimoDiario' : 'ultimoTrabajo';
     const interval = daily ? 86400000 : 28800000;
-    const reward = daily ? 75 : 15;
+    const clanBonus = !daily && p.clan && Object.hasOwn(clans, p.clan);
+    const reward = daily ? 75 : clanBonus ? 20 : 15;
     const now = Date.now();
     const remaining = p[field] === null ? 0 : p[field] + interval - now;
     if (remaining > 0) return send(sock, group, `Aún no has cumplido el plazo. Espera ${timeRemaining(remaining)}.`);
     if (!canAdd(p.ryo, reward)) return send(sock, group, 'Tu saldo ha alcanzado el límite permitido.');
     p.ryo += reward; p[field] = now; storeProfile(senderId, p);
-    return send(sock, group, `${tag(senderId)}, has recibido ${reward} Ryō. Tu saldo es ${p.ryo} Ryō.`, [senderId]);
+    return send(sock, group, `${tag(senderId)}, has recibido ${reward} Ryō. Tu saldo es ${p.ryo} Ryō.${clanBonus ? ' Incluye el privilegio de tu clan.' : ''}`, [senderId]);
   }
   if (command === 'donar') {
     const jid = await targetOf(sock, context);
@@ -779,7 +851,7 @@ async function handleMessage(sock, msg, download = downloadMediaMessage) {
     const name = args.replace(/\s+/g, ' ').trim();
     if (!/^[\p{L}\p{N}][\p{L}\p{N} -]{1,29}$/u.test(name) || ['__proto__', 'constructor', 'prototype'].includes(name.toLowerCase())) return send(sock, group, 'Indica un nombre válido de 2 a 30 letras, números, espacios o guiones.');
     if (Object.keys(clans).some(clan => clan.toLocaleLowerCase() === name.toLocaleLowerCase())) return send(sock, group, 'Ese clan ya existe en nuestros registros.');
-    if (Object.keys(clans).length >= 3) return send(sock, group, 'Solo pueden existir tres clanes.');
+    if (Object.keys(clans).length >= 10) return send(sock, group, 'Solo pueden existir diez clanes.');
     clans[name] = { nombre: name, creadoPor: senderId, fecha: new Date().toISOString() };
     save('clanes', clans);
     return send(sock, group, `El clan ${name} ha sido fundado. Su voluntad será puesta a prueba.`);
@@ -993,7 +1065,7 @@ async function handleParticipants(sock, update) {
     const text = update.action === 'add'
       ? `Has entrado en los dominios de nuestra organización, ${tag(jid)}. Aquí conocerás el verdadero significado del dolor y la paz. Lee las reglas o serás descartado. Escribe .reglas.`
       : `${tag(jid)} ha desertado Akatsuki. Los débiles no soportan el peso de nuestra voluntad.`;
-    await send(sock, update.id, text, [jid]);
+    await actionScope.run({ action: 'evento', sender: jid }, () => send(sock, update.id, text, [jid]));
   }
 }
 
