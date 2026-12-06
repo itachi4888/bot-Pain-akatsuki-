@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 process.env.NODE_ENV = 'test';
 process.env.DATA_DIR = mkdtempSync(path.join(tmpdir(), 'pain-test-'));
-const { handleMessage, handleParticipants, startHttpServer, WARNING } = await import('../index.js');
+const { handleMessage, handleParticipants, startHttpServer, acceptUpsert, WARNING } = await import('../index.js');
 after(() => rmSync(process.env.DATA_DIR, { recursive: true, force: true }));
 const owner = '584247771355@s.whatsapp.net';
 const target = '584241111111@s.whatsapp.net';
@@ -468,4 +468,50 @@ test('compras fallidas no descuentan y la donación a uno mismo se rechaza', asy
   await run('1@g.us', '.cartera', ninja);
   assert.match(sent.at(-1).text, /Ryō: 0/);
   assert.match(sent.at(-1).text, /Tickets de Perdón: 0/);
+});
+
+
+test('la cuenta del bot tiene la misma autoridad que el Dueño', async () => {
+  const self = (group, text, targets = []) => ({ key: { remoteJid: group, fromMe: true, participant: bot }, message: { extendedTextMessage: { text, contextInfo: { mentionedJid: targets } } } });
+  await handleMessage(sock, self('1@g.us', '.pain'));
+  assert.match(sent.at(-1).text, /abandona/);
+  await handleMessage(sock, self('1@g.us', '.pain'));
+  assert.match(sent.at(-1).text, /conocerá el dolor/);
+  await handleMessage(sock, self('1@g.us', '.asignar Konan @usuario', ['584249000006@s.whatsapp.net']));
+  assert.match(sent.at(-1).text, /puesto de Konan/);
+  await handleMessage(sock, self('1@g.us', '.quitar Konan'));
+  assert.match(sent.at(-1).text, /vacante/);
+  await handleMessage(sock, self('1@g.us', '.crearclan Prueba'));
+  assert.match(sent.at(-1).text, /ha sido fundado/);
+  await handleMessage(sock, self('1@g.us', '.eliminarclan Prueba'));
+  assert.match(sent.at(-1).text, /ha sido borrado/);
+  const before = sent.length;
+  await handleMessage(sock, self('1@g.us', '.respaldo'));
+  assert.ok(sent.slice(before).some(message => message.id === bot && message.fileName === 'perfiles.json'));
+  await run('1@g.us', '.pain', bot);
+  assert.match(sent.at(-1).text, /abandona/);
+  await run('1@g.us', '.pain', bot);
+  assert.match(sent.at(-1).text, /conocerá el dolor/);
+});
+
+test('Dueño y bot comparten protección ante expulsión y sanciones', async () => {
+  const before = removed.length;
+  for (const leader of [owner, bot]) {
+    await run('1@g.us', '.kick @usuario', target, [leader]);
+    assert.match(sent.at(-1).text, /no pueden ser expulsados/);
+    for (let i = 0; i < 5; i++) await run('1@g.us', '.sancion @usuario', target, [leader]);
+    assert.match(sent.at(-1).text, /protegidos de la expulsión/);
+    assert.ok(sent.at(-1).text.endsWith(WARNING));
+  }
+  assert.equal(removed.length, before);
+});
+
+test('se reciben mensajes propios recientes sin repetir acciones ni procesar historial', () => {
+  const now = Date.now();
+  const own = { key: { remoteJid: '1@g.us', id: 'own-recent-1', fromMe: true }, messageTimestamp: Math.floor(now / 1000) };
+  assert.equal(acceptUpsert(own, 'append', now), true);
+  assert.equal(acceptUpsert(own, 'notify', now), false);
+  assert.equal(acceptUpsert({ ...own, key: { ...own.key, id: 'old' }, messageTimestamp: Math.floor((now - 300000) / 1000) }, 'append', now), false);
+  assert.equal(acceptUpsert({ ...own, key: { ...own.key, id: 'other', fromMe: false } }, 'append', now), false);
+  assert.equal(acceptUpsert({ ...own, key: { ...own.key, id: 'missing' }, messageTimestamp: undefined }, 'append', now), false);
 });
