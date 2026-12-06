@@ -426,8 +426,9 @@ test('clanes: creación restringida, pertenencia global y eliminación', async (
   assert.match(sent.at(-1).text, /ya existe/);
   await run('1@g.us', '.crearclan Uzumaki', owner);
   await run('1@g.us', '.crearclan Senju', owner);
-  await run('1@g.us', '.crearclan Hyuga', owner);
-  assert.match(sent.at(-1).text, /tres clanes/);
+  for (const name of ['Hyuga', 'Nara', 'Akimichi', 'Aburame', 'Yamanaka', 'Inuzuka', 'Kaguya']) await run('1@g.us', `.crearclan ${name}`, owner);
+  await run('1@g.us', '.crearclan Sarutobi', owner);
+  assert.match(sent.at(-1).text, /diez clanes/);
   await run('1@g.us', '.unirmeclan UCHIHA', user1);
   await run('2@g.us', '.unirmeclan uchiha', user2);
   await run('1@g.us', '.unirmeclan Senju', user1);
@@ -448,7 +449,8 @@ test('clanes: creación restringida, pertenencia global y eliminación', async (
   assert.equal(data[user1].clan, 'Senju');
   assert.equal(data[user2].clan, undefined);
   const clans = JSON.parse(readFileSync(path.join(process.env.DATA_DIR, 'clanes.json')));
-  assert.deepEqual(Object.keys(clans), ['Uzumaki', 'Senju']);
+  assert.equal(Object.keys(clans).length, 9);
+  for (const name of Object.keys(clans)) await run('1@g.us', `.eliminarclan ${name}`, owner);
 });
 
 test('la restauración no permite superar el límite de clanes ni duplicar nombres', async () => {
@@ -456,7 +458,7 @@ test('la restauración no permite superar el límite de clanes ni duplicar nombr
   const quote = { stanzaId: 'copia', participant: bot, quotedMessage: { documentMessage: { fileName: 'clanes.json', caption: '『 RESPALDO AKATSUKI 』', url: 'https://example.invalid' } } };
   const message = { key: { remoteJid: owner }, message: { extendedTextMessage: { text: '.restaurar', contextInfo: quote } } };
   const original = readFileSync(path.join(process.env.DATA_DIR, 'clanes.json'), 'utf8');
-  for (const data of [{ A: {}, B: {}, C: {}, D: {} }, { Uchiha: {}, uchiha: {} }]) {
+  for (const data of [Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`Clan${i}`, {}])), { Uchiha: {}, uchiha: {} }]) {
     await handleMessage(sock, message, async () => Readable.from([Buffer.from(JSON.stringify(data))]));
     assert.match(sent.at(-1).text, /datos actuales permanecen intactos/);
     assert.equal(readFileSync(path.join(process.env.DATA_DIR, 'clanes.json'), 'utf8'), original);
@@ -849,4 +851,126 @@ test('la conexión solicita un código y evita reconexiones duplicadas o tras ce
   assert.equal(sockets.length, 2);
   sockets[1].ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: DisconnectReason.loggedOut } } } });
   assert.equal(timers.length, 1);
+});
+
+test('Gemini respeta comandos fijos, datos exactos y aviso final de disciplina', async () => {
+  const fetchOriginal = globalThis.fetch, oldKey = process.env.GEMINI_API_KEY;
+  const calls = [];
+  process.env.GEMINI_API_KEY = 'AQ.test';
+  globalThis.fetch = async (url, opts) => { calls.push({ url, opts, data: JSON.parse(JSON.parse(opts.body).contents[0].parts[0].text) }); return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'El dolor revela la verdad. 🔥' }] } }] }) }; };
+  try {
+    await run('1@g.us', '.menu');
+    await run('1@g.us', '.reglas');
+    await run('1@g.us', '.rw', target);
+    assert.equal(calls.length, 0);
+    await run('1@g.us', '.diario', '584249111100@s.whatsapp.net');
+    assert.match(sent.at(-1).text, /75 Ryō/);
+    assert.match(sent.at(-1).text, /El dolor revela la verdad\./);
+    assert.doesNotMatch(sent.at(-1).text, /🔥/u);
+    assert.equal(calls.at(-1).opts.headers['x-goog-api-key'], 'AQ.test');
+    assert.match(calls.at(-1).url, /gemini-2\.5-flash:generateContent$/);
+    await run('1@g.us', '.sancion @usuario', owner, [target]);
+    assert.ok(sent.at(-1).text.endsWith(WARNING));
+    assert.match(sent.at(-1).text, /El dolor revela la verdad/);
+    globalThis.fetch = async () => ({ ok: false, status: 429 });
+    const ninja = '584249111101@s.whatsapp.net';
+    await run('1@g.us', '.diario', ninja);
+    assert.equal(sent.at(-1).text, `@584249111101, has recibido 75 Ryō. Tu saldo es 75 Ryō.`);
+  } finally { globalThis.fetch = fetchOriginal; if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey; }
+});
+
+test('Gemini conversa solo en grupos activos, reconoce citas y mantiene memoria aislada', async () => {
+  const fetchOriginal = globalThis.fetch, oldKey = process.env.GEMINI_API_KEY;
+  const calls = [];
+  process.env.GEMINI_API_KEY = 'AQ.test';
+  globalThis.fetch = async (_url, opts) => { calls.push(JSON.parse(JSON.parse(opts.body).contents[0].parts[0].text)); return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'La paz exige sacrificio.' }] } }] }) }; };
+  try {
+    const a = '584249222201@s.whatsapp.net', b = '584249222202@s.whatsapp.net';
+    await run('1@g.us', '.lider pain dime algo', a);
+    assert.match(sent.at(-1).text, /Para ti soy Líder Pain o Pain-sama/);
+    assert.match(sent.at(-1).text, /La paz exige sacrificio/);
+    await run('1@g.us', '.liderpain Líder Pain, sigo aquí', a);
+    assert.equal(calls.at(-1).charla_reciente.length, 1);
+    await run('1@g.us', '.pain-sama Pain-sama, habla', b);
+    assert.equal(calls.at(-1).charla_reciente.length, 0);
+    const reply = (participant, text) => ({ key: { remoteJid: '1@g.us', participant: a }, message: { extendedTextMessage: { text, contextInfo: { participant, stanzaId: 'id', quotedMessage: { conversation: 'Hola' } } } } });
+    const before = calls.length;
+    await handleMessage(sock, reply(target, 'Una respuesta a otro usuario'));
+    assert.equal(calls.length, before);
+    await handleMessage(sock, reply(bot, 'eres idiota'));
+    assert.match(sent.at(-1).text, /sanción o degradar/);
+    assert.equal(calls.length, before + 1);
+    await run('6@g.us', '.liderpain Pain-sama hola', a);
+    assert.equal(calls.length, before + 1);
+    delete process.env.GEMINI_API_KEY;
+    await run('1@g.us', '.liderpain Pain-sama responde', a);
+    assert.match(sent.at(-1).text, /Escucho tus palabras/);
+  } finally { globalThis.fetch = fetchOriginal; if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey; }
+});
+
+test('Gemini recibe personaje, técnicas y resultado real de captura fallida', async () => {
+  const fetchOriginal = globalThis.fetch, oldKey = process.env.GEMINI_API_KEY, random = Math.random;
+  const calls = [];
+  process.env.GEMINI_API_KEY = 'AQ.test';
+  globalThis.fetch = async (_url, opts) => { calls.push(JSON.parse(JSON.parse(opts.body).contents[0].parts[0].text)); return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Amaterasu ilumina el campo, pero el sello se rompe.' }] } }] }) }; };
+  try {
+    await run('1@g.us', '.rango A @usuario', owner, [target]);
+    Math.random = () => 0;
+    await run('1@g.us', '.invocarbijuu', owner);
+    Math.random = () => 0.99;
+    await run('1@g.us', '.sellar', target);
+    const call = calls.at(-1);
+    assert.equal(call.accion, 'sellar');
+    assert.match(call.resultado, /ha fallado/);
+    assert.match(call.bestia, /Shukaku/);
+    assert.equal(call.participantes[0].personaje, 'Itachi');
+    assert.match(call.participantes[0].tecnicas, /Amaterasu/);
+    assert.match(sent.at(-1).text, /sello ha fallado/);
+    Math.random = () => 0;
+    await run('1@g.us', '.sellar', target);
+  } finally { globalThis.fetch = fetchOriginal; Math.random = random; if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey; }
+});
+
+test('clanes conceden bono de trabajo, respetando plazo, salida y restauración', async () => {
+  const ninja = '584249333301@s.whatsapp.net', other = '584249333302@s.whatsapp.net';
+  const time = Date.now; let now = 2000000000000; Date.now = () => now;
+  try {
+    await run('1@g.us', '.crearclan Senju', owner);
+    await run('1@g.us', '.unirmeclan Senju', ninja);
+    await run('1@g.us', '.trabajar', ninja);
+    assert.match(sent.at(-1).text, /20 Ryō/);
+    assert.match(sent.at(-1).text, /privilegio de tu clan/);
+    await run('1@g.us', '.patrullar', ninja);
+    assert.match(sent.at(-1).text, /Espera/);
+    await run('1@g.us', '.trabajar', other);
+    assert.match(sent.at(-1).text, /15 Ryō/);
+    now += 28800001;
+    await run('1@g.us', '.salirclan', ninja);
+    await run('1@g.us', '.patrullar', ninja);
+    assert.match(sent.at(-1).text, /15 Ryō/);
+    await run('1@g.us', '.eliminarclan Senju', owner);
+  } finally { Date.now = time; }
+});
+
+test('Gemini tiene tiempo límite y rechaza respuestas que alteran datos', async () => {
+  const { geminiText } = await import('../gemini.js');
+  const oldKey = process.env.GEMINI_API_KEY; process.env.GEMINI_API_KEY = 'AQ.test';
+  try {
+    assert.equal(await geminiText({ tipo: 'accion' }, { timeoutMs: 10, fetcher: () => new Promise(() => {}) }), '');
+    assert.equal(await geminiText({ tipo: 'accion' }, { fetcher: async () => ({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Has recibido 999 Ryō.' }] } }] }) }) }), '');
+    assert.equal(await geminiText({ tipo: 'accion' }, { fetcher: async () => { throw new Error('red'); } }), '');
+  } finally { if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey; }
+});
+
+test('los comandos institucionales y de consulta no pasan por Gemini', async () => {
+  const fetchOriginal = globalThis.fetch, oldKey = process.env.GEMINI_API_KEY; let calls = 0;
+  process.env.GEMINI_API_KEY = 'AQ.test';
+  globalThis.fetch = async () => { calls++; throw new Error('No debe invocarse'); };
+  try {
+    for (const cmd of ['.menu', '.presentacion', '.presentar', '.akatsuki', '.reglas', '.equipo', '.info Itachi', '.clanes', '.duos', '.tienda', '.recompensas', '.top', '.jerarquia', '.misiones', '.historial', '.profile', '.perfil', '.cartera', '.balance', '.grupos', '.respaldo']) await run('1@g.us', cmd, owner);
+    assert.equal(calls, 0);
+    await run('1@g.us', '.liderpain Pain-sama, ¿tú comprendes?', target);
+    assert.match(sent.at(-1).text, /Para ti soy Líder Pain o Pain-sama/);
+    assert.equal(calls, 1);
+  } finally { globalThis.fetch = fetchOriginal; if (oldKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldKey; }
 });
